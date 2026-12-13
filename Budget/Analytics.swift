@@ -189,12 +189,16 @@ enum Analytics {
             guard items.count >= needed else { continue }
             let onSchedule = gaps.filter { cadence.2.contains($0) }.count
             guard Double(onSchedule) >= Double(gaps.count) * 0.7 else { continue }
+            let last = items.last!
             let amounts = items.map { abs($0.value.amount) }
             let medAmount = median(amounts)
             let recent = Array(amounts.suffix(4))
             let spread = (recent.max() ?? 0) - (recent.min() ?? 0)
-            guard medAmount > 0, spread / medAmount <= 0.5 else { continue }
-            let last = items.last!
+            // Bills that vary (utilities) get more leeway than subscriptions;
+            // regular shopping at the same store (groceries) isn't a bill.
+            let variableBills: Set<String> = ["Gas & Electric", "Water", "Phone", "Internet & Cable", "Insurance"]
+            let tolerance = variableBills.contains(last.value.category?.name ?? "") ? 0.6 : 0.2
+            guard medAmount > 0, spread / medAmount <= tolerance else { continue }
             // Drop things that stopped: more than 1.6 cycles overdue.
             let next = last.key.addingTimeInterval(cadence.1 * 86400)
             guard Date().timeIntervalSince(next) < cadence.1 * 0.6 * 86400 else { continue }

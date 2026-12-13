@@ -9,6 +9,7 @@ struct OverviewView: View {
     @FetchRequest private var monthTxns: FetchedResults<Txn>
     @FetchRequest private var connections: FetchedResults<BankConnection>
     @State private var upcoming: [Analytics.Recurring] = []
+    @State private var showSettings = UserDefaults.standard.string(forKey: "selectedTab") == "settings"
 
     init(household: Household) {
         self.household = household
@@ -41,7 +42,16 @@ struct OverviewView: View {
                     .filter { !$0.isIncome && $0.nextDate < Date().addingTimeInterval(14 * 86400) }
             }
             .toolbar {
-                if sync.isSyncing { ProgressView() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if sync.isSyncing { ProgressView() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+                }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView(household: household)
+                    .environment(\.managedObjectContext, ctx)
             }
         }
     }
@@ -53,7 +63,7 @@ struct OverviewView: View {
         if !broken.isEmpty || sync.lastMessage != nil || (connections.isEmpty && sync.canSync == false) {
             Section {
                 if connections.isEmpty {
-                    Label("No accounts linked yet. Go to Settings to add your Plaid and SimpleFIN keys, then Accounts → + to link.",
+                    Label("No accounts linked yet. Tap the gear to add your Plaid key, then Accounts → + to link.",
                           systemImage: "info.circle")
                 }
                 ForEach(broken) { c in

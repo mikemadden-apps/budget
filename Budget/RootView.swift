@@ -47,9 +47,6 @@ struct MainTabs: View {
             Tab("Accounts", systemImage: "building.columns", value: "accounts") {
                 AccountsView(household: household)
             }
-            Tab("Settings", systemImage: "gearshape", value: "settings") {
-                SettingsView(household: household)
-            }
         }
         .tabViewStyle(.sidebarAdaptable)
         .task { SyncEngine.shared.syncIfStale() }

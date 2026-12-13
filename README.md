@@ -93,7 +93,7 @@ an internal testing group in App Store Connect → TestFlight.
 
 ## Using it
 
-1. Open the app → **Create household**.
+1. Open the app → **Create household**. Settings is the gear on the Overview tab.
 2. **Settings → Plaid**: paste your `client_id` and Production secret → Save.
 3. **Accounts → + → Link a bank or card (Plaid)** for each spending login
    (Ally, Chase, Mindy's Chase, Capital One, Amex, PNC).

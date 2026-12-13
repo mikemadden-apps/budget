@@ -122,8 +122,6 @@ struct AccountsView: View {
                 .font(.footnote)
                 if points.count > 1 {
                     Chart(points) {
-                        AreaMark(x: .value("Day", $0.day), y: .value("Net worth", $0.net))
-                            .foregroundStyle(.blue.opacity(0.15))
                         LineMark(x: .value("Day", $0.day), y: .value("Net worth", $0.net))
                     }
                     .chartYScale(domain: .automatic(includesZero: false))
