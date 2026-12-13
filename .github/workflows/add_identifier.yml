@@ -1,0 +1,48 @@
+name: 1. Add identifier
+run-name: Add identifier
+
+# Registers the app's bundle ID with Apple (with iCloud and Push), and makes
+# its App Store provisioning profile in your Match-Secrets repository.
+# Run it again after assigning the iCloud container to the App ID.
+on:
+  workflow_dispatch:
+
+jobs:
+  identifiers:
+    runs-on: macos-26
+    env:
+      TEAMID: ${{ secrets.TEAMID }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+      FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+      FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
+    steps:
+      - name: Check secrets
+        run: |
+          missing=""
+          for s in TEAMID GH_PAT MATCH_PASSWORD FASTLANE_KEY_ID FASTLANE_ISSUER_ID FASTLANE_KEY; do
+            [ -z "${!s}" ] && missing="$missing $s"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing secrets:$missing. On a free GitHub organization, organization secrets aren't available to private repositories — make the repo public or add the secrets to the repo."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      # The macOS image's default Ruby 3.4 / OpenSSL breaks fastlane's
+      # App Store Connect key loading (EC curve error); pin Ruby 3.3.
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      - name: Sync clock
+        run: sudo sntp -sS time.windows.com
+
+      - name: Register bundle ID and profile
+        run: |
+          bundle exec fastlane identifiers
+          echo "### Next step" >> $GITHUB_STEP_SUMMARY
+          echo "See the README's setup steps: the iCloud container is **iCloud.com.YOUR-TEAM-ID.budget** and the bundle ID is **com.YOUR-TEAM-ID.budget** (GitHub hides your team ID here)." >> $GITHUB_STEP_SUMMARY

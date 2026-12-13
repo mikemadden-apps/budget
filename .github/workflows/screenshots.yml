@@ -1,0 +1,72 @@
+name: 5. Screenshots
+run-name: Screenshots (${{ github.ref_name }})
+
+# Runs the app in the iOS Simulator with sample data and saves screenshots
+# as a downloadable artifact. Needs no secrets.
+on:
+  workflow_dispatch:
+
+jobs:
+  screenshots:
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select --switch "$XCODE/Contents/Developer"
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build for Simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project Budget.xcodeproj -scheme Budget -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath dd \
+            CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=com.example.budget build | tail -3
+
+      - name: Take screenshots
+        run: |
+          APP=$(find dd -name 'Budget.app' -path '*iphonesimulator*' -type d | head -1)
+          mkdir -p shots
+          shoot() {
+            dev="$1"; prefix="$2"
+            xcrun simctl boot "$dev" || true
+            xcrun simctl bootstatus "$dev" -b
+            xcrun simctl status_bar "$dev" override --time "9:41" --batteryState charged --batteryLevel 100 || true
+            xcrun simctl install "$dev" "$APP"
+            for screen in overview transactions budget recurring accounts settings; do
+              xcrun simctl terminate "$dev" com.example.budget 2>/dev/null || true
+              xcrun simctl launch "$dev" com.example.budget -seedDemo YES -selectedTab "$screen"
+              sleep 7
+              xcrun simctl io "$dev" screenshot "shots/${prefix}-${screen}.png"
+            done
+            xcrun simctl shutdown "$dev" || true
+          }
+          IPHONE=$(xcrun simctl list devices available | grep -E "iPhone 1[6-9] \(" | grep -v Plus | head -1 | grep -oE '[0-9A-F-]{36}')
+          IPAD=$(xcrun simctl list devices available | grep -E "iPad Pro|iPad Air" | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "iPhone $IPHONE, iPad $IPAD"
+          shoot "$IPHONE" iphone
+          [ -n "$IPAD" ] && shoot "$IPAD" ipad || true
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: screenshots
+          path: shots
+
+      # Also published to the "screenshots" branch, for viewing without downloading.
+      - name: Publish to screenshots branch
+        run: |
+          for f in shots/*.png; do sips -Z 1200 "$f" >/dev/null; done
+          cd shots
+          git init -q -b screenshots
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -q -m "Screenshots from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" screenshots

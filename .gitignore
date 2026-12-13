@@ -1,0 +1,11 @@
+*.xcodeproj/
+Budget/Info.plist
+Budget/Budget.entitlements
+build/
+buildlog/
+*.ipa
+*.dSYM.zip
+*.mobileprovision
+fastlane/report.xml
+fastlane/README.md
+.DS_Store

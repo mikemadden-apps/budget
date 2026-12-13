@@ -1,0 +1,85 @@
+name: Budget
+options:
+  bundleIdPrefix: com.mikemadden
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  LinkKit:
+    url: https://github.com/plaid/plaid-link-ios-spm
+    from: "7.5.0"
+settings:
+  base:
+    VERSIONING_SYSTEM: apple-generic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Budget:
+    type: application
+    platform: iOS
+    sources:
+      - Budget
+    dependencies:
+      - package: LinkKit
+        product: LinkKit
+    scheme:
+      environmentVariables:
+        # Debug runs from Xcode only: pushes the record types to CloudKit's
+        # Development environment (see README, "One-time iCloud setup").
+        INIT_CLOUDKIT_SCHEMA: "1"
+    entitlements:
+      path: Budget/Budget.entitlements
+      properties:
+        aps-environment: $(APS_ENVIRONMENT)
+        com.apple.developer.icloud-container-identifiers:
+          - iCloud.$(PRODUCT_BUNDLE_IDENTIFIER)
+        com.apple.developer.icloud-services:
+          - CloudKit
+        com.apple.developer.associated-domains:
+          - applinks:$(PLAID_REDIRECT_HOST)
+    info:
+      path: Budget/Info.plist
+      properties:
+        CFBundleDisplayName: Budget
+        CFBundleName: Budget
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        CKSharingSupported: true
+        CloudKitContainerID: iCloud.$(PRODUCT_BUNDLE_IDENTIFIER)
+        PlaidRedirectURI: https://$(PLAID_REDIRECT_HOST)/budget/plaid/
+        UIBackgroundModes:
+          - remote-notification
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        # When you pick your team in Xcode this becomes com.<TEAMID>.budget,
+        # the same ID the TestFlight build uses.
+        PRODUCT_BUNDLE_IDENTIFIER: com.$(DEVELOPMENT_TEAM).budget
+        PRODUCT_NAME: Budget
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        # Host serving the apple-app-site-association file for Plaid's bank
+        # sign-in redirects (see README, "Plaid redirect page").
+        PLAID_REDIRECT_HOST: mikemadden-apps.github.io
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production

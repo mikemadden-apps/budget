@@ -1,0 +1,89 @@
+name: 3. Publish Plaid redirect page
+run-name: Publish Plaid redirect page
+
+# Plaid's sign-in for banks like Chase, Capital One and Amex ("OAuth" banks)
+# hands you back to the app through a universal link, which needs a file on
+# a website saying the app owns that link. This publishes it with GitHub
+# Pages at https://<owner>.github.io (repository <owner>/<owner>.github.io,
+# created if missing). Run once; run again if your team ID ever changes.
+on:
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      TEAMID: ${{ secrets.TEAMID }}
+      GH_TOKEN: ${{ secrets.GH_PAT }}
+      OWNER: ${{ github.repository_owner }}
+    steps:
+      - name: Check secrets
+        run: |
+          [ -n "$TEAMID" ] || { echo "::error::Missing TEAMID secret"; exit 1; }
+          [ -n "$GH_TOKEN" ] || { echo "::error::Missing GH_PAT secret"; exit 1; }
+
+      - name: Create the Pages repository if needed
+        run: |
+          REPO="$OWNER/$OWNER.github.io"
+          if ! gh api "repos/$REPO" >/dev/null 2>&1; then
+            echo "Creating $REPO"
+            gh api "orgs/$OWNER/repos" -f name="$OWNER.github.io" -F private=false \
+              -f description="Universal-link files for apps" -F auto_init=true \
+            || gh api user/repos -f name="$OWNER.github.io" -F private=false -F auto_init=true
+            sleep 5
+          fi
+
+      - name: Write files
+        run: |
+          REPO="$OWNER/$OWNER.github.io"
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/$REPO.git" site
+          cd site
+          mkdir -p .well-known budget/plaid
+          touch .nojekyll
+          python3 - <<'PY'
+          import json, os
+          team = os.environ["TEAMID"]
+          app_id = f"{team}.com.{team}.budget"
+          path = ".well-known/apple-app-site-association"
+          try:
+              data = json.load(open(path))
+          except Exception:
+              data = {}
+          details = data.setdefault("applinks", {}).setdefault("details", [])
+          details[:] = [d for d in details if app_id not in d.get("appIDs", [])]
+          details.append({"appIDs": [app_id], "components": [{"/": "/budget/plaid/*"}]})
+          json.dump(data, open(path, "w"), indent=2)
+          PY
+          cat > budget/plaid/index.html <<'HTML'
+          <!doctype html>
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Budget</title>
+          <body style="font-family:-apple-system,sans-serif;padding:2em">
+          <h1>Back to Budget</h1>
+          <p>Your bank sign-in is done. Switch back to the Budget app to finish.</p>
+          </body>
+          HTML
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Plaid redirect page for Budget" || echo "No changes"
+          git push
+
+      - name: Turn on GitHub Pages
+        run: |
+          REPO="$OWNER/$OWNER.github.io"
+          BRANCH=$(gh api "repos/$REPO" --jq .default_branch)
+          gh api "repos/$REPO/pages" -X POST -f "source[branch]=$BRANCH" -f "source[path]=/" 2>/dev/null \
+            && echo "Pages enabled" || echo "Pages already on (or turn it on in the repo's Settings → Pages)"
+
+      - name: Check it's live
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS "https://$OWNER.github.io/.well-known/apple-app-site-association" | grep -q budget; then
+              echo "### Live" >> $GITHUB_STEP_SUMMARY
+              echo "Add **https://$OWNER.github.io/budget/plaid/** to Plaid → Developers → API → Allowed redirect URIs." >> $GITHUB_STEP_SUMMARY
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::warning::Not live yet. GitHub Pages can take a few minutes; check https://$OWNER.github.io/.well-known/apple-app-site-association later."
