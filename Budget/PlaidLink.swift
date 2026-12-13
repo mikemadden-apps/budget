@@ -45,7 +45,9 @@ final class PlaidLinkPresenter {
                     } else {
                         cont.resume(returning: nil)
                     }
-                }
+                },
+                onEvent: { _ in },
+                onLoad: {}
             )
             do {
                 let s = try Plaid.createPlaidLinkSession(configuration: config)
