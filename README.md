@@ -78,11 +78,14 @@ environment, which needs the record types deployed.
 2. **Budget** target → Signing & Capabilities → pick your team.
 3. Run on **My Mac (Designed for iPad)** or your iPhone. The scheme sets
    `INIT_CLOUDKIT_SCHEMA=1`, which creates the record types in Development.
-   Quit after a few seconds.
+   Then, in that copy of the app, create a household and tap
+   **the gear on Overview → Share with family** once (close the share sheet when it
+   appears). That creates the `cloudkit.share` type that sharing needs; it
+   can't be added by hand in the console. Then quit.
 4. [CloudKit Console](https://icloud.developer.apple.com/) →
    `iCloud.com.ABCDE12345.budget` → Schema → check for `CD_Household`, `CD_Txn`,
    `CD_Account`, `CD_BudgetCategory`, `CD_BankConnection`, `CD_Rule`,
-   `CD_BalanceSnapshot`, `CD_RecurringMark` → **Deploy Schema Changes…** to
+   `CD_BalanceSnapshot`, `CD_RecurringMark` and `cloudkit.share` → **Deploy Schema Changes…** to
    Production.
 
 If the data model changes, repeat 3–4.
@@ -110,7 +113,7 @@ an internal testing group in App Store Connect → TestFlight.
    now linked is matched by last 4 digits; live data takes over from the
    day it starts.
 6. **Budget → wand**: review the suggested budgets and Apply.
-7. **Settings → Share with family**: send Mindy the invitation.
+7. **the gear on Overview → Share with family**: send Mindy the invitation.
 8. Add a **manual account** for the house's value if you want it in net worth.
 
 ## Notes
