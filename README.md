@@ -37,21 +37,26 @@ with Plaid's test bank (`user_good` / `pass_good`).
 Uses the same signing secrets as your other apps, set on the
 `mikemadden-apps` organization: `TEAMID`, `GH_PAT`, `FASTLANE_KEY_ID`,
 `FASTLANE_ISSUER_ID`, `FASTLANE_KEY`, `MATCH_PASSWORD`, plus the
-`Match-Secrets` repository. `TEAMID` below means your 10-character team ID.
+`Match-Secrets` repository.
+
+> **In the names below, replace `ABCDE12345` with your own 10-character team
+> ID** (developer.apple.com → Account → Membership details → Team ID). Type
+> the real ID, not the letters shown here: the app expects
+> `iCloud.com.<your team ID>.budget` exactly.
 
 ### 1. Register the app
 
 1. **Actions → 1. Add identifier → Run workflow.** Registers
-   `com.TEAMID.budget` with iCloud, Push and Associated Domains.
+   `com.ABCDE12345.budget` with iCloud, Push and Associated Domains.
 2. On [developer.apple.com](https://developer.apple.com/account/resources/identifiers/list/cloudContainer)
    → Identifiers, switch the filter to **iCloud Containers**, click **+**, and
-   create `iCloud.com.TEAMID.budget`.
-3. Back on **App IDs**, open `com.TEAMID.budget`, make sure **iCloud** and
+   create `iCloud.com.ABCDE12345.budget`.
+3. Back on **App IDs**, open `com.ABCDE12345.budget`, make sure **iCloud** and
    **Associated Domains** are ticked, click iCloud's **Configure**, tick the
-   `iCloud.com.TEAMID.budget` container, **Save**.
+   `iCloud.com.ABCDE12345.budget` container, **Save**.
 4. **Actions → 1. Add identifier** again, so the profile includes the container.
 5. **App Store Connect → Apps → + → New App**: iOS, name "Budget" (or
-   anything free), bundle ID `com.TEAMID.budget`, any SKU.
+   anything free), bundle ID `com.ABCDE12345.budget`, any SKU.
 
 ### 2. Plaid redirect page (for Chase, Capital One, Amex, PNC…)
 
@@ -75,7 +80,7 @@ environment, which needs the record types deployed.
    `INIT_CLOUDKIT_SCHEMA=1`, which creates the record types in Development.
    Quit after a few seconds.
 4. [CloudKit Console](https://icloud.developer.apple.com/) →
-   `iCloud.com.TEAMID.budget` → Schema → check for `CD_Household`, `CD_Txn`,
+   `iCloud.com.ABCDE12345.budget` → Schema → check for `CD_Household`, `CD_Txn`,
    `CD_Account`, `CD_BudgetCategory`, `CD_BankConnection`, `CD_Rule`,
    `CD_BalanceSnapshot`, `CD_RecurringMark` → **Deploy Schema Changes…** to
    Production.
