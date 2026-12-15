@@ -215,8 +215,10 @@ final class SyncEngine: ObservableObject {
             a.mask = pa.mask
             a.subtype = pa.subtype
             a.institution = c.institution
-            a.balance = pa.signedBalance
-            a.balanceDate = Date()
+            if !a.isManualOverride {
+                a.balance = pa.signedBalance
+                a.balanceDate = Date()
+            }
         }
 
         let categorizer = Categorizer(household: h, ctx: ctx)
@@ -362,9 +364,11 @@ final class SyncEngine: ObservableObject {
                 }
             }
             a.institution = sa.org.name ?? sa.org.domain
-            let value = sa.balanceValue
-            a.balance = a.accountKind.isLiability ? -abs(value) : value
-            a.balanceDate = sa.balanceDate.map { Date(timeIntervalSince1970: $0) } ?? Date()
+            if !a.isManualOverride {
+                let value = sa.balanceValue
+                a.balance = a.accountKind.isLiability ? -abs(value) : value
+                a.balanceDate = sa.balanceDate.map { Date(timeIntervalSince1970: $0) } ?? Date()
+            }
 
             guard a.includeInBudget, let txns = sa.transactions, !txns.isEmpty else { continue }
             let ids = txns.map { "sf:" + $0.id }
@@ -399,6 +403,30 @@ final class SyncEngine: ObservableObject {
     }
 
     // MARK: Balances
+
+    /// Records a hand-entered balance as of a given day (e.g. a statement
+    /// date). Becomes the current balance unless a newer one is already
+    /// recorded, and is kept in the history for the net worth chart.
+    nonisolated static func recordBalance(_ value: Double, asOf: Date, for a: Account,
+                                          ctx: NSManagedObjectContext) {
+        let cal = Calendar.current
+        let day = cal.startOfDay(for: asOf)
+        if a.balanceDate.map({ cal.startOfDay(for: $0) <= day }) ?? true {
+            a.balance = value
+            a.balanceDate = asOf
+        }
+        guard let h = a.household else { return }
+        if let snap = (a.snapshots ?? []).first(where: { $0.day == day }) {
+            snap.balance = value
+        } else {
+            let s = BalanceSnapshot(context: ctx)
+            Persistence.shared.assign(s, to: h, in: ctx)
+            s.id = UUID()
+            s.day = day
+            s.balance = value
+            s.account = a
+        }
+    }
 
     /// Records today's balance for each account (for the net worth chart).
     nonisolated static func snapshotBalances(household h: Household, ctx: NSManagedObjectContext) {

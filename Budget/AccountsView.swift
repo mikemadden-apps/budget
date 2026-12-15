@@ -165,6 +165,9 @@ struct AccountRow: View {
                 Text(account.displayName).lineLimit(1)
                 HStack(spacing: 4) {
                     Text(account.institution ?? sourceLabel)
+                    if account.isManualOverride {
+                        Image(systemName: "pencil")
+                    }
                     if let status = account.connection?.status, status != "ok" {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
@@ -176,7 +179,12 @@ struct AccountRow: View {
                 Text(Money.format(account.balance)).monospacedDigit()
                     .foregroundStyle(account.balance < 0 ? .red : .primary)
                 if let d = account.balanceDate {
-                    Text(d.formatted(.relative(presentation: .named))).font(.caption2).foregroundStyle(.secondary)
+                    HStack(spacing: 2) {
+                        if account.isStale { Image(systemName: "clock.badge.exclamationmark") }
+                        Text(d.formatted(.relative(presentation: .named)))
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(account.isStale ? .orange : .secondary)
                 }
             }
         }
@@ -197,6 +205,7 @@ struct AccountDetailView: View {
     @Environment(\.managedObjectContext) private var ctx
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
+    @State private var showUpdate = false
 
     var body: some View {
         Form {
@@ -209,21 +218,33 @@ struct AccountDetailView: View {
                 })) {
                     ForEach(AccountKind.allCases) { Text($0.label).tag($0) }
                 }
-                if account.source == "manual" {
-                    LabeledContent("Balance") {
-                        TextField("0", value: Binding(get: { account.balance }, set: {
-                            account.balance = $0
-                            account.balanceDate = Date()
-                        }), format: .currency(code: "USD"))
-                        .keyboardType(.numbersAndPunctuation)
-                        .multilineTextAlignment(.trailing)
+                LabeledContent("Balance", value: Money.format(account.balance))
+                if let d = account.balanceDate {
+                    LabeledContent("As of") {
+                        Text(d.formatted(date: .abbreviated, time: .omitted))
+                            .foregroundStyle(account.isStale ? .orange : .secondary)
                     }
-                } else {
-                    LabeledContent("Balance", value: Money.format(account.balance))
+                }
+                if account.source == "manual" {
+                    Button("Update balance") { showUpdate = true }
                 }
             } footer: {
                 if account.source == "manual" {
-                    Text("Debts are negative. Update the balance now and then (for example, your home's estimated value).")
+                    Text("Update the balance now and then, for example from a monthly statement or your home's estimated value.")
+                } else if account.isStale {
+                    Text("This balance hasn't updated in over \(account.staleAfterDays) days. The connection may be broken; reconnect it in Settings or enter the balance yourself below.")
+                }
+            }
+            if account.connection != nil {
+                Section {
+                    Toggle("Enter balance myself", isOn: Binding(get: { account.isManualOverride }, set: { on in
+                        account.source = on ? "manual" : (account.connection?.provider ?? account.source)
+                        if on { showUpdate = true }
+                    }))
+                } footer: {
+                    Text(account.isManualOverride
+                         ? "Syncing won't change this balance. Transactions still come in if the connection works. Turn this off to go back to the synced balance at the next sync."
+                         : "Use this if the connection breaks (for example a 529 plan the provider can't reach). The account and its history stay as they are.")
                 }
             }
             Section {
@@ -245,7 +266,7 @@ struct AccountDetailView: View {
                 if let inst = account.institution { LabeledContent("Institution", value: inst) }
                 if let official = account.officialName { LabeledContent("Bank's name", value: official) }
             }
-            if account.source == "manual" || account.source == "monarch" {
+            if (account.source == "manual" && account.connection == nil) || account.source == "monarch" {
                 Section {
                     Button("Delete account", role: .destructive) { confirmDelete = true }
                 }
@@ -253,6 +274,7 @@ struct AccountDetailView: View {
         }
         .navigationTitle(account.displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showUpdate) { UpdateBalanceSheet(account: account) }
         .onDisappear { Persistence.shared.save() }
         .confirmationDialog("Delete \(account.displayName) and its transactions?", isPresented: $confirmDelete,
                             titleVisibility: .visible) {
@@ -260,6 +282,49 @@ struct AccountDetailView: View {
                 ctx.delete(account)
                 Persistence.shared.save()
                 dismiss()
+            }
+        }
+    }
+}
+
+struct UpdateBalanceSheet: View {
+    @ObservedObject var account: Account
+    @Environment(\.managedObjectContext) private var ctx
+    @Environment(\.dismiss) private var dismiss
+    @State private var amount: Double
+    @State private var asOf = Date()
+
+    init(account: Account) {
+        self.account = account
+        _amount = State(initialValue: account.accountKind.isLiability ? abs(account.balance) : account.balance)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent(account.accountKind.isLiability ? "Amount owed" : "Balance") {
+                        TextField("0", value: $amount, format: .currency(code: "USD"))
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    DatePicker("As of", selection: $asOf, in: ...Date(), displayedComponents: .date)
+                } footer: {
+                    Text("Use your statement's date so the net worth chart lines up. An older date is saved to the history without replacing a newer balance.")
+                }
+            }
+            .navigationTitle("Update balance")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let value = account.accountKind.isLiability ? -abs(amount) : amount
+                        SyncEngine.recordBalance(value, asOf: asOf, for: account, ctx: ctx)
+                        Persistence.shared.save()
+                        dismiss()
+                    }
+                }
             }
         }
     }

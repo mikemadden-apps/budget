@@ -69,6 +69,22 @@ final class Account: NSManagedObject, Identifiable {
     }
 
     var accountKind: AccountKind { AccountKind(rawValue: kind ?? "") ?? .other }
+
+    /// A linked (Plaid/SimpleFIN) account whose balance you've chosen to
+    /// enter by hand, e.g. because the connection is broken. It stays
+    /// attached to its connection so a sync doesn't create a duplicate, but
+    /// syncs leave its balance alone.
+    var isManualOverride: Bool { source == "manual" && connection != nil }
+
+    /// Linked balances should refresh daily; hand-entered ones about monthly.
+    var staleAfterDays: Int { source == "manual" ? 45 : 7 }
+
+    /// True when the balance hasn't been updated in a while, so a broken
+    /// connection can't pass off an old number as current.
+    var isStale: Bool {
+        guard source != "monarch", let d = balanceDate else { return false }
+        return Date().timeIntervalSince(d) > Double(staleAfterDays) * 86_400
+    }
 }
 
 enum AccountKind: String, CaseIterable, Identifiable {
