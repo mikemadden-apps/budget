@@ -50,7 +50,7 @@ enum AICategorizer {
         return !personal.contains { text.contains($0) }
     }
 
-    struct Answer: Decodable {
+    struct Answer: Codable {
         let i: Int
         let category: String
         let confidence: String
@@ -265,7 +265,7 @@ enum AICategorizer {
 
     // MARK: Hybrid: phone first, then Claude for the rest
 
-    struct Suggestion {
+    struct Suggestion: Codable {
         let answer: Answer
         /// "iPhone" or "Claude"
         let source: String
@@ -276,34 +276,88 @@ enum AICategorizer {
     /// Runs the on-device model over every group, then sends the groups it
     /// wasn't confident about (and that are OK to share) to Claude, if you've
     /// added a key. `progress(phase, done, total)` reports along the way.
+    /// A placeholder answer meaning "asked, no usable answer".
+    static let noAnswer = Answer(i: 0, category: "", confidence: "low")
+
+    /// Groups still waiting for an answer, given what's been saved so far.
+    static func pending(_ groups: [Group], _ found: [String: Suggestion]) -> (onDevice: Int, claude: Int) {
+        let onDevice = OnDeviceCategorizer.isAvailable ? groups.filter { found[$0.id] == nil }.count : 0
+        guard apiKey != nil else { return (onDevice, 0) }
+        let claude = groups.filter { g in
+            let f = found[g.id]
+            let needs = f == nil || (f?.source == "iPhone" && f?.answer.confidence == "low")
+            return needs && shareable(g)
+        }.count
+        return (onDevice, claude)
+    }
+
+    /// Runs the on-device model over every group not answered yet, then sends
+    /// the groups it wasn't confident about (and that are OK to share) to
+    /// Claude, if you've added a key. Starts from `existing` and calls `save`
+    /// as it goes, so an interrupted scan can resume where it stopped.
     static func suggest(_ groups: [Group], categories: [CategoryInfo],
+                        existing: [String: Suggestion] = [:],
+                        save: @escaping @MainActor ([String: Suggestion]) -> Void = { _ in },
                         progress: @escaping @MainActor (String, Int, Int) -> Void) async throws -> [String: Suggestion] {
-        var out: [String: Suggestion] = [:]
+        var out = existing
         if OnDeviceCategorizer.isAvailable {
-            for (n, g) in groups.enumerated() {
+            let todo = groups.filter { out[$0.id] == nil }
+            let doneBefore = groups.count - todo.count
+            for (n, g) in todo.enumerated() {
                 if Task.isCancelled { break }
-                if let a = await OnDeviceCategorizer.classify(g, categories: categories) {
-                    out[g.id] = Suggestion(answer: a, source: "iPhone")
-                }
-                if n % 5 == 0 || n == groups.count - 1 {
-                    await progress("On this iPhone", n + 1, groups.count)
+                let a = await OnDeviceCategorizer.classify(g, categories: categories)
+                out[g.id] = Suggestion(answer: a ?? noAnswer, source: "iPhone")
+                if n % 10 == 9 || n == todo.count - 1 { await save(out) }
+                if n % 5 == 0 || n == todo.count - 1 {
+                    await progress("On this iPhone", doneBefore + n + 1, groups.count)
                 }
             }
+            if Task.isCancelled { await save(out); return out }
         }
         guard apiKey != nil else { return out }
         let leftovers = groups.filter { g in
-            (out[g.id] == nil || out[g.id]?.answer.confidence == "low") && shareable(g)
+            let f = out[g.id]
+            return (f == nil || (f?.source == "iPhone" && f?.answer.confidence == "low")) && shareable(g)
         }
-        guard !leftovers.isEmpty else { return out }
-        await progress("Asking Claude about the rest", 0, leftovers.count)
-        let answers = try await classifyWithClaude(leftovers, categories: categories) { n in
-            progress("Asking Claude about the rest", n, leftovers.count)
+        for start in stride(from: 0, to: leftovers.count, by: 150) {
+            if Task.isCancelled { break }
+            let chunk = Array(leftovers[start..<min(start + 150, leftovers.count)])
+            await progress("Asking Claude about the rest", start, leftovers.count)
+            let answers = try await classifyWithClaude(chunk, categories: categories) { _ in }
+            for g in chunk {
+                let a = answers[g.id] ?? noAnswer
+                // Keep the phone's guess if Claude has nothing better.
+                if a.confidence != "low" || out[g.id] == nil || out[g.id]?.answer.category == "" {
+                    out[g.id] = Suggestion(answer: a, source: "Claude")
+                } else if let prior = out[g.id] {
+                    out[g.id] = Suggestion(answer: prior.answer, source: "Claude")  // marks it as asked
+                }
+            }
+            await save(out)
         }
-        for (k, a) in answers where a.confidence != "low" || out[k] == nil {
-            out[k] = Suggestion(answer: a, source: "Claude")
-        }
+        if !leftovers.isEmpty { await progress("Asking Claude about the rest", leftovers.count, leftovers.count) }
         return out
     }
+
+    // MARK: Saved review scan (this device)
+
+    private static var scanURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("ai-review-scan.json")
+    }
+
+    static func loadScan() -> [String: Suggestion] {
+        guard let data = try? Data(contentsOf: scanURL),
+              let d = try? JSONDecoder().decode([String: Suggestion].self, from: data) else { return [:] }
+        return d
+    }
+
+    static func saveScan(_ d: [String: Suggestion]) {
+        if let data = try? JSONEncoder().encode(d) { try? data.write(to: scanURL, options: .atomic) }
+    }
+
+    static func clearScan() { try? FileManager.default.removeItem(at: scanURL) }
 
     // MARK: Remembered answers (this device)
 
@@ -381,33 +435,54 @@ struct AIReviewView: View {
         var id: String { group.id }
     }
 
+    @State private var groups: [AICategorizer.Group] = []
+    @State private var found: [String: AICategorizer.Suggestion] = [:]
     @State private var proposals: [Proposal] = []
     @State private var total = 0
     @State private var done = 0
     @State private var phase = ""
-    @State private var scanTask: Task<Void, Never>?
     @State private var running = false
-    @State private var finished = false
+    @State private var loaded = false
+    @State private var scanTask: Task<Void, Never>?
     @State private var error: String?
     @State private var appliedCount: Int?
 
-    private var categoryNames: [String] {
-        AICategorizer.categoryInfo(household).map(\.name)
-    }
+    private var categoryNames: [String] { AICategorizer.categoryInfo(household).map(\.name) }
+    private var pending: (onDevice: Int, claude: Int) { AICategorizer.pending(groups, found) }
+    private var started: Bool { !found.isEmpty }
+    private var complete: Bool { started && pending.onDevice == 0 && pending.claude == 0 }
 
     var body: some View {
         List {
-            if !running && !finished {
+            if !running {
                 Section {
-                    Text("Your iPhone's on-device AI looks at every merchant in your history (including the Monarch import) and suggests a better category where it disagrees\(AICategorizer.apiKey == nil ? "" : "; Claude helps with the ones it isn't sure about"). Nothing changes until you apply.")
-                    Button("Scan all transactions") { scanTask = Task { await scan() } }
-                        .disabled(!AICategorizer.canRun)
+                    if !started {
+                        Text("Your iPhone's on-device AI looks at every merchant in your history (including the Monarch import) and suggests a better category where it disagrees\(AICategorizer.apiKey == nil ? "" : "; Claude helps with the ones it isn't sure about"). Nothing changes until you apply.")
+                        Button("Scan all transactions") { start() }
+                            .disabled(!AICategorizer.canRun || !loaded)
+                    } else if !complete {
+                        let left = pending.onDevice + pending.claude
+                        Text("Scan paused with \(left) of \(groups.count) merchants to go. It picks up where it stopped.")
+                        Button("Resume scan") { start() }
+                            .disabled(!AICategorizer.canRun)
+                    } else {
+                        Text("Scan finished. Suggestions stay here until you apply or skip them.")
+                        Button("Check new merchants") { start() }
+                    }
+                    if started {
+                        Button("Start over", role: .destructive) {
+                            AICategorizer.clearScan()
+                            found = [:]
+                            proposals = []
+                            appliedCount = nil
+                        }
+                    }
                     Text(OnDeviceCategorizer.statusText).font(.footnote).foregroundStyle(.secondary)
                     if !AICategorizer.canRun {
                         Text("Turn on Apple Intelligence, or add an Anthropic API key in Settings.").foregroundStyle(.orange)
                     }
                 } footer: {
-                    Text("The on-device pass is free and private, and can take a while for a long history; keep the app open. Only merchants it isn't sure about go to Claude, as names and descriptions with numbers removed; income and payments to people never leave the phone.")
+                    Text("The on-device pass is free and private, and can take a while for a long history. Only merchants it isn't sure about go to Claude, as names and descriptions with numbers removed; income and payments to people never leave the phone.")
                 }
             }
             if running {
@@ -415,9 +490,9 @@ struct AIReviewView: View {
                     ProgressView(value: Double(done), total: Double(max(total, 1))) {
                         Text("\(phase): \(done) of \(total) merchants")
                     }
-                    Text("The screen stays on until the scan finishes; keep the app open.")
+                    Text("The screen stays on until the scan finishes; keep the app open. If it's interrupted, progress is saved.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Button("Stop", role: .cancel) { scanTask?.cancel() }
+                    Button("Pause", role: .cancel) { scanTask?.cancel() }
                 }
             }
             if let error {
@@ -426,8 +501,8 @@ struct AIReviewView: View {
             if let appliedCount {
                 Section { Label("Updated \(appliedCount) transactions.", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
             }
-            if finished && proposals.isEmpty && appliedCount == nil {
-                Section { Text("Claude agrees with your current categories.") }
+            if complete && proposals.isEmpty && appliedCount == nil && !running {
+                Section { Text("No changes suggested: the AI agrees with your current categories.") }
             }
             if !proposals.isEmpty {
                 Section {
@@ -438,60 +513,92 @@ struct AIReviewView: View {
                     }
                     .buttonStyle(.borderless)
                 } footer: {
-                    Text("Tap a suggestion to pick a different category. Applying marks these as yours, so future transactions from the same merchants follow along.")
+                    Text("Tap a suggestion to pick a different category. Applying marks these as yours, so future transactions from the same merchants follow along. Swipe to skip one for good.")
                 }
-                Section("\(proposals.count) suggested changes") {
+                Section("\(proposals.count) suggested changes\(complete ? "" : " so far")") {
                     ForEach($proposals) { $p in
                         ProposalRow(proposal: $p, categories: categoryNames)
+                            .swipeActions { Button("Skip") { skip(p.id) } }
                     }
                 }
             }
         }
         .navigationTitle("Review with AI")
         .toolbar {
-            if !proposals.isEmpty {
+            if !proposals.isEmpty && !running {
                 Button("Apply \(proposals.filter(\.accepted).count)") { apply() }
                     .disabled(!proposals.contains(where: \.accepted))
             }
         }
+        .task {
+            guard !loaded else { return }
+            let pred = NSPredicate(format: "household == %@ AND (account == nil OR account.hidden == NO)", household)
+            groups = AICategorizer.groups(predicate: pred, ctx: ctx)
+            found = AICategorizer.loadScan()
+            rebuildProposals()
+            loaded = true
+        }
+        .onDisappear { scanTask?.cancel() }
     }
 
     private func setAll(_ on: Bool) {
         for i in proposals.indices { proposals[i].accepted = on }
     }
 
+    private func rebuildProposals() {
+        let kept = Dictionary(uniqueKeysWithValues: proposals.map { ($0.id, $0) })
+        proposals = groups.compactMap { g in
+            guard let s = found[g.id], s.answer.confidence != "low", !s.answer.category.isEmpty,
+                  s.answer.category != g.current, s.source != "skipped", s.source != "applied" else { return nil }
+            // Keep your edits to a row while the scan adds more.
+            if let k = kept[g.id] { return k }
+            return Proposal(group: g, suggested: s.answer.category, confidence: s.answer.confidence,
+                            source: s.source, accepted: s.answer.confidence == "high")
+        }
+        .sorted { $0.group.txnIDs.count > $1.group.txnIDs.count }
+    }
+
+    private func start() {
+        scanTask = Task { await scan() }
+    }
+
     private func scan() async {
         running = true
         error = nil
         appliedCount = nil
-        // Keep the screen on (no auto-lock) while scanning; iOS pauses apps
-        // when the phone locks.
         UIApplication.shared.isIdleTimerDisabled = true
         defer {
             running = false
-            finished = true
             UIApplication.shared.isIdleTimerDisabled = false
+            AICategorizer.saveScan(found)
+            rebuildProposals()
         }
-        let pred = NSPredicate(format: "household == %@ AND (account == nil OR account.hidden == NO)", household)
-        let groups = AICategorizer.groups(predicate: pred, ctx: ctx)
         let cats = AICategorizer.categoryInfo(household)
         total = groups.count
-        done = 0
+        done = groups.count - pending.onDevice
         phase = "Starting"
         do {
-            let found = try await AICategorizer.suggest(groups, categories: cats) { p, n, t in
+            let result = try await AICategorizer.suggest(groups, categories: cats, existing: found, save: { partial in
+                found = partial
+                AICategorizer.saveScan(partial)
+                rebuildProposals()
+            }, progress: { p, n, t in
                 phase = p; done = n; total = t
-            }
-            AICategorizer.remember(found.filter { $0.value.answer.confidence != "low" }.mapValues(\.answer.category))
-            proposals = groups.compactMap { g in
-                guard let s = found[g.id], s.answer.confidence != "low", s.answer.category != g.current else { return nil }
-                return Proposal(group: g, suggested: s.answer.category, confidence: s.answer.confidence,
-                                source: s.source, accepted: s.answer.confidence == "high")
-            }
-            .sorted { $0.group.txnIDs.count > $1.group.txnIDs.count }
+            })
+            found = result
+            AICategorizer.remember(result.filter { $0.value.answer.confidence != "low" && !$0.value.answer.category.isEmpty }
+                .mapValues(\.answer.category))
+        } catch is CancellationError {
+        } catch let e as URLError where e.code == .cancelled {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func skip(_ id: String) {
+        if let s = found[id] { found[id] = AICategorizer.Suggestion(answer: s.answer, source: "skipped") }
+        AICategorizer.saveScan(found)
+        proposals.removeAll { $0.id == id }
     }
 
     private func apply() {
@@ -506,8 +613,14 @@ struct AIReviewView: View {
                     n += 1
                 }
             }
+            // Remember it's handled, so it doesn't come back after a rescan.
+            if let s = found[p.id] {
+                found[p.id] = AICategorizer.Suggestion(
+                    answer: AICategorizer.Answer(i: 0, category: p.suggested, confidence: s.answer.confidence), source: "applied")
+            }
         }
         Persistence.shared.save()
+        AICategorizer.saveScan(found)
         proposals.removeAll { $0.accepted }
         appliedCount = n
     }
