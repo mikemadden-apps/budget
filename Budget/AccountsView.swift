@@ -235,6 +235,9 @@ struct AccountDetailView: View {
                     Text("This balance hasn't updated in over \(account.staleAfterDays) days. The connection may be broken; reconnect it in Settings or enter the balance yourself below.")
                 }
             }
+            if account.accountKind == .property && account.source == "manual" && account.connection == nil {
+                HomeValueSection(account: account)
+            }
             if account.connection != nil {
                 Section {
                     Toggle("Enter balance myself", isOn: Binding(get: { account.isManualOverride }, set: { on in

@@ -114,7 +114,11 @@ an internal testing group in App Store Connect → TestFlight.
    day it starts.
 6. **Budget → wand**: review the suggested budgets and Apply.
 7. **the gear on Overview → Share with family**: send Mindy the invitation.
-8. Add a **manual account** for the house's value if you want it in net worth.
+8. Add a **manual account** (type Property) for the house. On its page:
+   paste your home's **Zillow** and/or **Redfin** link and tap **Check** to
+   read the Zestimate / Redfin Estimate into the balance; and, for automatic
+   monthly updates, add the address and a free **RentCast** API key
+   (rentcast.io/api, 50 requests/month; the app uses about one a month).
 
 ## Notes
 
