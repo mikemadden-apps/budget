@@ -10,11 +10,13 @@ enum TxnFilter: Hashable {
 struct TransactionsView: View {
     @ObservedObject var household: Household
     @Environment(\.managedObjectContext) private var ctx
-    @State private var month: Date? = Analytics.monthStart(Date())
+    @State private var month: Date?
     @State private var filter: TxnFilter
     @State private var search = ""
 
-    init(household: Household, initialFilter: TxnFilter = .all, month: Date? = Analytics.monthStart(Date())) {
+    /// With no month, shows everything newest first and keeps loading older
+    /// transactions as you scroll; the calendar menu jumps to one month.
+    init(household: Household, initialFilter: TxnFilter = .all, month: Date? = nil) {
         self.household = household
         _filter = State(initialValue: initialFilter)
         _month = State(initialValue: month)
@@ -58,9 +60,9 @@ struct TransactionsView: View {
     }
 
     var body: some View {
-        TransactionList(predicate: predicate, limit: month == nil ? 2000 : 0)
+        TransactionList(predicate: predicate)
             .searchable(text: $search, prompt: "Merchant, notes, category")
-            .navigationTitle(month.map { $0.formatted(.dateTime.month(.wide).year()) } ?? "All transactions")
+            .navigationTitle(month.map { $0.formatted(.dateTime.month(.wide).year()) } ?? "Transactions")
             .refreshable { await SyncEngine.shared.syncAll(force: true) }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -76,7 +78,7 @@ struct TransactionsView: View {
                                                                        : "line.3.horizontal.decrease.circle.fill")
                     }
                     Menu {
-                        Button("All time") { month = nil }
+                        Button("All (scroll back)") { month = nil }
                         Divider()
                         ForEach(0..<24, id: \.self) { i in
                             let m = Analytics.addMonths(-i, to: Analytics.monthStart(Date()))
@@ -90,18 +92,15 @@ struct TransactionsView: View {
     }
 }
 
+/// Loads transactions a page at a time as you scroll, so years of history
+/// (including a Monarch import) stay quick.
 struct TransactionList: View {
-    @FetchRequest private var txns: FetchedResults<Txn>
-
-    init(predicate: NSPredicate, limit: Int) {
-        let r = NSFetchRequest<Txn>(entityName: "Txn")
-        r.predicate = predicate
-        r.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false),
-                             NSSortDescriptor(key: "merchant", ascending: true)]
-        r.fetchLimit = limit
-        r.relationshipKeyPathsForPrefetching = ["category", "account"]
-        _txns = FetchRequest(fetchRequest: r, animation: .default)
-    }
+    let predicate: NSPredicate
+    @Environment(\.managedObjectContext) private var ctx
+    @State private var txns: [Txn] = []
+    @State private var exhausted = false
+    @State private var loaded = false
+    private let pageSize = 300
 
     private var days: [(Date, [Txn])] {
         let groups = Dictionary(grouping: txns) { Calendar.current.startOfDay(for: $0.date ?? .distantPast) }
@@ -110,7 +109,7 @@ struct TransactionList: View {
 
     var body: some View {
         List {
-            if txns.isEmpty {
+            if loaded && txns.isEmpty {
                 ContentUnavailableView("No transactions", systemImage: "tray",
                                        description: Text("Nothing matches. Try another month or filter."))
             }
@@ -118,17 +117,63 @@ struct TransactionList: View {
                 Section {
                     ForEach(day.1) { t in
                         NavigationLink { TxnDetailView(txn: t) } label: { TxnRow(txn: t) }
+                            .onAppear { if t == txns.last { loadMore() } }
                     }
                 } header: {
                     HStack {
-                        Text(day.0.formatted(.dateTime.weekday(.wide).month().day()))
+                        Text(Self.dayLabel(day.0))
                         Spacer()
                         Text(Money.format(day.1.filter { !$0.hidden }.reduce(0.0) { $0 + $1.amount }))
                             .monospacedDigit()
                     }
                 }
             }
+            if loaded && !exhausted && !txns.isEmpty {
+                HStack { Spacer(); ProgressView(); Spacer() }
+                    .onAppear { loadMore() }
+            }
         }
+        .task(id: predicate) { reload(keeping: 0) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSManagedObjectContextObjectsDidChange, object: ctx)) { note in
+            // New or deleted transactions (a sync, an import): refetch what's shown.
+            let keys = [NSInsertedObjectsKey, NSDeletedObjectsKey]
+            let changed = keys.contains { key in
+                ((note.userInfo?[key] as? Set<NSManagedObject>) ?? []).contains { $0 is Txn }
+            }
+            if changed { reload(keeping: txns.count) }
+        }
+    }
+
+    static func dayLabel(_ d: Date) -> String {
+        let sameYear = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year)
+        return sameYear ? d.formatted(.dateTime.weekday(.wide).month().day())
+                        : d.formatted(.dateTime.weekday(.abbreviated).month().day().year())
+    }
+
+    private func request(offset: Int, limit: Int) -> NSFetchRequest<Txn> {
+        let r = NSFetchRequest<Txn>(entityName: "Txn")
+        r.predicate = predicate
+        r.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false),
+                             NSSortDescriptor(key: "merchant", ascending: true)]
+        r.fetchOffset = offset
+        r.fetchLimit = limit
+        r.relationshipKeyPathsForPrefetching = ["category", "account"]
+        return r
+    }
+
+    private func reload(keeping count: Int) {
+        let limit = max(count, pageSize)
+        let page = (try? ctx.fetch(request(offset: 0, limit: limit))) ?? []
+        txns = page
+        exhausted = page.count < limit
+        loaded = true
+    }
+
+    private func loadMore() {
+        guard !exhausted, loaded else { return }
+        let page = (try? ctx.fetch(request(offset: txns.count, limit: pageSize))) ?? []
+        txns += page
+        if page.count < pageSize { exhausted = true }
     }
 }
 

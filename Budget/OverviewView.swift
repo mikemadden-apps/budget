@@ -119,7 +119,7 @@ struct OverviewView: View {
             .padding(.vertical, 4)
             if s.uncategorized > 0 {
                 NavigationLink {
-                    TransactionsView(household: household, initialFilter: .uncategorized)
+                    TransactionsView(household: household, initialFilter: .uncategorized, month: Analytics.monthStart(Date()))
                 } label: {
                     Label("\(s.uncategorized) uncategorized this month", systemImage: "questionmark.circle")
                 }
