@@ -69,6 +69,7 @@ final class SyncEngine: ObservableObject {
         lastMessage = problems.isEmpty ? nil : problems.joined(separator: "\n")
         if let h = persistence.currentHousehold(in: persistence.viewContext) {
             await HomeValue.refreshIfDue(household: h)
+            await AICategorizer.categorizeNew(household: h)
         }
     }
 

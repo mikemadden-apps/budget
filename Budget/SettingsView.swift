@@ -19,6 +19,7 @@ struct SettingsView: View {
     @State private var removing: BankConnection?
     @State private var shareWorking = false
     @State private var sharedWith: String?
+    @State private var anthropicKey = AICategorizer.apiKey ?? ""
 
     init(household: Household) {
         self.household = household
@@ -37,6 +38,7 @@ struct SettingsView: View {
                 connectionsSection
                 plaidSection
                 importSection
+                aiSection
                 Section("Organize") {
                     NavigationLink("Categories") { CategoriesView(household: household) }
                     NavigationLink("Rules") { RulesView(household: household) }
@@ -252,6 +254,20 @@ struct SettingsView: View {
     }
 
     // MARK: Import
+
+    @ViewBuilder private var aiSection: some View {
+        Section {
+            SecureField("Anthropic API key", text: Binding(
+                get: { anthropicKey },
+                set: { anthropicKey = $0; Keychain.set($0.trimmingCharacters(in: .whitespacesAndNewlines), for: AICategorizer.keyName) }))
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            NavigationLink("Review categories with AI") { AIReviewView(household: household) }
+        } header: {
+            Text("AI categorization")
+        } footer: {
+            Text("With a key from console.anthropic.com, Claude categorizes merchants the app hasn't seen before after each sync, and Review suggests fixes to your history. Your rules and your own choices always win. Only merchant names, bank descriptions and amounts are sent.")
+        }
+    }
 
     @ViewBuilder private var importSection: some View {
         Section {

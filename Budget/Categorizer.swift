@@ -185,6 +185,8 @@ struct Categorizer {
     let household: Household
     private(set) var byName: [String: BudgetCategory] = [:]
     private var learned: [String: BudgetCategory] = [:]
+    /// Claude's answers for merchants (see AICategorizer), keyed by merchant + direction.
+    private var aiCache: [String: String] = [:]
     private var rules: [Rule] = []
 
     init(household: Household, ctx: NSManagedObjectContext) {
@@ -209,6 +211,7 @@ struct Categorizer {
         for (key, m) in counts {
             if let best = m.values.max(by: { $0.0 < $1.0 }) { learned[key] = best.1 }
         }
+        aiCache = AICategorizer.cache()
     }
 
     func category(named name: String) -> BudgetCategory? { byName[name.lowercased()] }
@@ -291,6 +294,10 @@ struct Categorizer {
             t.category = c
             return
         }
+        if let key = AICategorizer.groupKey(t), let name = aiCache[key], let c = category(named: name) {
+            t.category = c
+            return
+        }
         let parts = (t.plaidCategory ?? "").split(separator: "|").map(String.init)
         if let name = Self.plaidCategoryName(primary: parts.first, detailed: parts.count > 1 ? parts[1] : nil),
            let c = category(named: name) {
@@ -298,5 +305,12 @@ struct Categorizer {
             return
         }
         if t.category == nil { t.category = category(named: "Uncategorized") }
+    }
+
+    /// True when a rule or your past choices already settle this merchant.
+    func decidesWithoutAI(_ t: Txn) -> Bool {
+        if rules.contains(where: { $0.category != nil && Self.ruleMatches($0, t) }) { return true }
+        if let key = t.merchantKey, learned[key] != nil { return true }
+        return false
     }
 }

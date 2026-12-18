@@ -1,0 +1,476 @@
+import CoreData
+import SwiftUI
+
+/// Categorizes transactions with Claude (Anthropic API, your own key).
+///
+/// What's sent: merchant names, up to three bank descriptions per merchant,
+/// a typical amount, how many times it appears, the account type and the
+/// bank's category guess. Never account numbers, balances or notes.
+///
+/// - New transactions: after each sync, merchants the app has no rule or
+///   history for are sent in batches, and the answers are remembered on this
+///   device so each merchant is only asked about once.
+/// - Past transactions: the Review screen asks about every merchant and
+///   lists the changes Claude would make, for you to approve.
+enum AICategorizer {
+    static let keyName = "anthropic.key"
+    static let model = "claude-haiku-5-5"
+    static var apiKey: String? { Keychain.get(keyName).flatMap { $0.isEmpty ? nil : $0 } }
+
+    // MARK: Request / response
+
+    struct Item: Encodable {
+        let i: Int
+        let merchant: String
+        let descriptions: [String]
+        let typicalAmount: Double
+        let count: Int
+        let account: String
+        let bankCategory: String?
+    }
+
+    struct Answer: Decodable {
+        let i: Int
+        let category: String
+        let confidence: String
+    }
+
+    struct CategoryInfo {
+        let name: String
+        let group: String
+    }
+
+    enum AIError: LocalizedError {
+        case noKey, http(Int, String), noAnswer
+        var errorDescription: String? {
+            switch self {
+            case .noKey: return "Add your Anthropic API key in Settings first."
+            case .http(401, _): return "Anthropic didn't accept the API key."
+            case .http(429, _): return "Anthropic rate limit hit. Wait a minute and try again."
+            case .http(let code, let body): return "Anthropic error \(code): \(body.prefix(200))"
+            case .noAnswer: return "Claude didn't return categories for that batch."
+            }
+        }
+    }
+
+    private struct Response: Decodable {
+        struct Block: Decodable {
+            let type: String
+            let input: Input?
+        }
+        struct Input: Decodable { let results: [Answer] }
+        let content: [Block]
+    }
+
+    static func classify(_ items: [Item], categories: [CategoryInfo]) async throws -> [Answer] {
+        guard let key = apiKey else { throw AIError.noKey }
+        let names = categories.map(\.name)
+        let list = Dictionary(grouping: categories, by: \.group)
+            .sorted { (Categorizer.groupOrder.firstIndex(of: $0.key) ?? 99) < (Categorizer.groupOrder.firstIndex(of: $1.key) ?? 99) }
+            .map { "\($0.key): " + $0.value.map(\.name).joined(separator: ", ") }
+            .joined(separator: "\n")
+
+        let system = """
+        You categorize a family's bank and credit card transactions for their budget. They live in \
+        Washington, DC. For each merchant, choose exactly one category from this list (use the name exactly):
+
+        \(list)
+
+        Guidance:
+        - Amounts are signed: negative is money out, positive is money in.
+        - Payments to a credit card, and money moved between the family's own accounts \
+        (including brokerage, 529 and savings transfers), are transfers, not spending: use \
+        "Credit Card Payment" or "Transfer".
+        - Refunds take the category of what was bought.
+        - Paychecks and direct deposits from employers are "Paychecks".
+        - Use the descriptions to tell apart merchants that look alike (e.g. Amazon groceries vs. shopping).
+        - confidence: "high" if clear from the name, "medium" if a reasonable guess, "low" if unclear.
+        Record every item with the record_categories tool.
+        """
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let itemsJSON = String(data: try encoder.encode(items), encoding: .utf8) ?? "[]"
+
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": 8000,
+            "system": system,
+            "tools": [[
+                "name": "record_categories",
+                "description": "Record the category chosen for each merchant.",
+                "input_schema": [
+                    "type": "object",
+                    "properties": [
+                        "results": [
+                            "type": "array",
+                            "items": [
+                                "type": "object",
+                                "properties": [
+                                    "i": ["type": "integer"],
+                                    "category": ["type": "string", "enum": names],
+                                    "confidence": ["type": "string", "enum": ["high", "medium", "low"]],
+                                ],
+                                "required": ["i", "category", "confidence"],
+                            ],
+                        ],
+                    ],
+                    "required": ["results"],
+                ],
+            ]],
+            "tool_choice": ["type": "tool", "name": "record_categories"],
+            "messages": [["role": "user", "content": "Categorize these merchants:\n\(itemsJSON)"]],
+        ]
+
+        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        req.httpMethod = "POST"
+        req.setValue(key, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.timeoutInterval = 120
+
+        var attempt = 0
+        while true {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 200 {
+                let r = try JSONDecoder().decode(Response.self, from: data)
+                guard let results = r.content.first(where: { $0.type == "tool_use" })?.input?.results else {
+                    throw AIError.noAnswer
+                }
+                return results
+            }
+            // Retry briefly on rate limits and overload.
+            if (status == 429 || status == 529 || status >= 500), attempt < 3 {
+                attempt += 1
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 8_000_000_000)
+                continue
+            }
+            throw AIError.http(status, String(data: data, encoding: .utf8) ?? "")
+        }
+    }
+
+    // MARK: Merchant groups
+
+    /// All the transactions for one merchant (and direction: in vs. out).
+    struct Group: Identifiable {
+        let id: String              // merchantKey + "|" + sign
+        let merchant: String
+        let descriptions: [String]
+        let typicalAmount: Double
+        let txnIDs: [NSManagedObjectID]
+        let current: String?        // most common current category
+        let account: String
+        let bankCategory: String?
+    }
+
+    static func groupKey(_ t: Txn) -> String? {
+        guard let k = t.merchantKey, !k.isEmpty else { return nil }
+        return k + "|" + (t.amount > 0 ? "+" : "-")
+    }
+
+    /// Builds merchant groups from the transactions matching `predicate`.
+    static func groups(predicate: NSPredicate, ctx: NSManagedObjectContext) -> [Group] {
+        let req = NSFetchRequest<Txn>(entityName: "Txn")
+        req.predicate = predicate
+        req.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+        req.relationshipKeyPathsForPrefetching = ["category", "account"]
+        let txns = (try? ctx.fetch(req)) ?? []
+        var byKey: [String: [Txn]] = [:]
+        var order: [String] = []
+        for t in txns {
+            guard let k = groupKey(t) else { continue }
+            if byKey[k] == nil { order.append(k) }
+            byKey[k, default: []].append(t)
+        }
+        return order.compactMap { k in
+            guard let list = byKey[k], let latest = list.first else { return nil }
+            var descs: [String] = []
+            for t in list {
+                if let d = t.originalDescription, !d.isEmpty, !descs.contains(d) { descs.append(d) }
+                if descs.count == 3 { break }
+            }
+            let amounts = list.map(\.amount).sorted()
+            let counts = Dictionary(grouping: list.compactMap { $0.category?.name }, by: { $0 }).mapValues(\.count)
+            let kind = latest.account?.accountKind.label ?? "Account"
+            return Group(id: k, merchant: latest.displayMerchant, descriptions: descs,
+                         typicalAmount: amounts[amounts.count / 2], txnIDs: list.map(\.objectID),
+                         current: counts.max { $0.value < $1.value }?.key,
+                         account: kind, bankCategory: latest.plaidCategory)
+        }
+    }
+
+    static func categoryInfo(_ h: Household) -> [CategoryInfo] {
+        (h.categories ?? []).sorted { $0.sortOrder < $1.sortOrder }
+            .compactMap { c in c.name.map { CategoryInfo(name: $0, group: c.group ?? "Other") } }
+    }
+
+    /// Sends groups to Claude in batches, a few at a time. Calls `progress`
+    /// with the number of groups done.
+    static func classify(_ groups: [Group], categories: [CategoryInfo],
+                         progress: @escaping @MainActor (Int) -> Void) async throws -> [String: Answer] {
+        let batchSize = 50
+        let batches = stride(from: 0, to: groups.count, by: batchSize).map {
+            Array(groups[$0..<min($0 + batchSize, groups.count)])
+        }
+        var out: [String: Answer] = [:]
+        var done = 0
+        // Three batches at a time.
+        for chunkStart in stride(from: 0, to: batches.count, by: 3) {
+            let chunk = Array(batches[chunkStart..<min(chunkStart + 3, batches.count)])
+            let results = try await withThrowingTaskGroup(of: [(String, Answer)].self) { tg in
+                for batch in chunk {
+                    tg.addTask {
+                        let items = batch.enumerated().map { i, g in
+                            Item(i: i, merchant: g.merchant, descriptions: g.descriptions,
+                                 typicalAmount: (g.typicalAmount * 100).rounded() / 100, count: g.txnIDs.count,
+                                 account: g.account, bankCategory: g.bankCategory)
+                        }
+                        let answers = try await classify(items, categories: categories)
+                        return answers.compactMap { a in
+                            a.i >= 0 && a.i < batch.count ? (batch[a.i].id, a) : nil
+                        }
+                    }
+                }
+                var all: [(String, Answer)] = []
+                for try await r in tg { all += r }
+                return all
+            }
+            for (k, a) in results { out[k] = a }
+            done += chunk.reduce(0) { $0 + $1.count }
+            await progress(min(done, groups.count))
+        }
+        return out
+    }
+
+    // MARK: Remembered answers (this device)
+
+    private static var cacheURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("ai-categories.json")
+    }
+
+    /// merchant group key → category name
+    static func cache() -> [String: String] {
+        guard let data = try? Data(contentsOf: cacheURL),
+              let d = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return d
+    }
+
+    static func remember(_ new: [String: String]) {
+        var c = cache()
+        c.merge(new) { _, n in n }
+        if let data = try? JSONEncoder().encode(c) { try? data.write(to: cacheURL, options: .atomic) }
+    }
+
+    // MARK: After a sync
+
+    /// Asks Claude about merchants in recent, not-hand-categorized
+    /// transactions that have no rule, history or remembered answer, then
+    /// re-categorizes those transactions.
+    static func categorizeNew(household h: Household) async {
+        guard apiKey != nil else { return }
+        let ctx = Persistence.shared.newBackgroundContext()
+        let since = Date().addingTimeInterval(-120 * 86_400)
+        let pending: (groups: [Group], cats: [CategoryInfo])? = await ctx.perform {
+            guard let hh = try? ctx.existingObject(with: h.objectID) as? Household else { return nil }
+            let known = cache()
+            let categorizer = Categorizer(household: hh, ctx: ctx)
+            let pred = NSPredicate(format: "household == %@ AND categoryLocked == NO AND date >= %@ AND source IN %@",
+                                   hh, since as NSDate, ["plaid", "simplefin"])
+            let all = groups(predicate: pred, ctx: ctx)
+            let unknown = all.filter { g in
+                guard known[g.id] == nil else { return false }
+                // Skip merchants your rules or past choices already decide.
+                guard let first = g.txnIDs.first, let t = try? ctx.existingObject(with: first) as? Txn else { return false }
+                return !categorizer.decidesWithoutAI(t)
+            }
+            return (Array(unknown.prefix(400)), categoryInfo(hh))
+        }
+        guard let pending, !pending.groups.isEmpty else { return }
+        guard let answers = try? await classify(pending.groups, categories: pending.cats, progress: { _ in }) else { return }
+        remember(answers.filter { $0.value.confidence != "low" }.mapValues(\.category))
+        await ctx.perform {
+            guard let hh = try? ctx.existingObject(with: h.objectID) as? Household else { return }
+            let categorizer = Categorizer(household: hh, ctx: ctx)
+            for g in pending.groups {
+                for id in g.txnIDs {
+                    if let t = try? ctx.existingObject(with: id) as? Txn, !t.categoryLocked { categorizer.categorize(t) }
+                }
+            }
+            SyncEngine.save(ctx)
+        }
+    }
+}
+
+// MARK: - Review screen
+
+struct AIReviewView: View {
+    @ObservedObject var household: Household
+    @Environment(\.managedObjectContext) private var ctx
+
+    struct Proposal: Identifiable {
+        let group: AICategorizer.Group
+        var suggested: String
+        let confidence: String
+        var accepted = true
+        var id: String { group.id }
+    }
+
+    @State private var proposals: [Proposal] = []
+    @State private var total = 0
+    @State private var done = 0
+    @State private var running = false
+    @State private var finished = false
+    @State private var error: String?
+    @State private var appliedCount: Int?
+
+    private var categoryNames: [String] {
+        AICategorizer.categoryInfo(household).map(\.name)
+    }
+
+    var body: some View {
+        List {
+            if !running && !finished {
+                Section {
+                    Text("Claude looks at every merchant in your history (including the Monarch import) and suggests a better category where it disagrees. Nothing changes until you apply.")
+                    Button("Scan all transactions") { Task { await scan() } }
+                        .disabled(AICategorizer.apiKey == nil)
+                    if AICategorizer.apiKey == nil {
+                        Text("Add your Anthropic API key in Settings first.").foregroundStyle(.orange)
+                    }
+                } footer: {
+                    Text("Sends merchant names, bank descriptions and typical amounts (no account numbers or balances) to Anthropic. A full history usually costs well under $1 with your API key.")
+                }
+            }
+            if running {
+                Section {
+                    ProgressView(value: Double(done), total: Double(max(total, 1))) {
+                        Text("Asking Claude about \(total) merchants…")
+                    }
+                }
+            }
+            if let error {
+                Section { Text(error).foregroundStyle(.red) }
+            }
+            if let appliedCount {
+                Section { Label("Updated \(appliedCount) transactions.", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+            }
+            if finished && proposals.isEmpty && appliedCount == nil {
+                Section { Text("Claude agrees with your current categories.") }
+            }
+            if !proposals.isEmpty {
+                Section {
+                    HStack {
+                        Button("Select all") { setAll(true) }
+                        Spacer()
+                        Button("Select none") { setAll(false) }
+                    }
+                    .buttonStyle(.borderless)
+                } footer: {
+                    Text("Tap a suggestion to pick a different category. Applying marks these as yours, so future transactions from the same merchants follow along.")
+                }
+                Section("\(proposals.count) suggested changes") {
+                    ForEach($proposals) { $p in
+                        ProposalRow(proposal: $p, categories: categoryNames)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Review with AI")
+        .toolbar {
+            if !proposals.isEmpty {
+                Button("Apply \(proposals.filter(\.accepted).count)") { apply() }
+                    .disabled(!proposals.contains(where: \.accepted))
+            }
+        }
+    }
+
+    private func setAll(_ on: Bool) {
+        for i in proposals.indices { proposals[i].accepted = on }
+    }
+
+    private func scan() async {
+        running = true
+        error = nil
+        appliedCount = nil
+        defer { running = false; finished = true }
+        let pred = NSPredicate(format: "household == %@ AND (account == nil OR account.hidden == NO)", household)
+        let groups = AICategorizer.groups(predicate: pred, ctx: ctx)
+        let cats = AICategorizer.categoryInfo(household)
+        total = groups.count
+        done = 0
+        do {
+            let answers = try await AICategorizer.classify(groups, categories: cats) { n in done = n }
+            AICategorizer.remember(answers.filter { $0.value.confidence != "low" }.mapValues(\.category))
+            proposals = groups.compactMap { g in
+                guard let a = answers[g.id], a.confidence != "low", a.category != g.current else { return nil }
+                return Proposal(group: g, suggested: a.category, confidence: a.confidence,
+                                accepted: a.confidence == "high")
+            }
+            .sorted { $0.group.txnIDs.count > $1.group.txnIDs.count }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func apply() {
+        let byName = Dictionary(uniqueKeysWithValues: (household.categories ?? []).compactMap { c in c.name.map { ($0, c) } })
+        var n = 0
+        for p in proposals where p.accepted {
+            guard let c = byName[p.suggested] else { continue }
+            for id in p.group.txnIDs {
+                if let t = try? ctx.existingObject(with: id) as? Txn {
+                    t.category = c
+                    t.categoryLocked = true
+                    n += 1
+                }
+            }
+        }
+        Persistence.shared.save()
+        proposals.removeAll { $0.accepted }
+        appliedCount = n
+    }
+}
+
+private struct ProposalRow: View {
+    @Binding var proposal: AIReviewView.Proposal
+    let categories: [String]
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Button { proposal.accepted.toggle() } label: {
+                Image(systemName: proposal.accepted ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(proposal.accepted ? Color.accentColor : .secondary)
+            }
+            .buttonStyle(.borderless)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(proposal.group.merchant).font(.headline).lineLimit(1)
+                    Spacer()
+                    Text("\(proposal.group.txnIDs.count)×").font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 6) {
+                    Text(proposal.group.current ?? "Uncategorized").strikethrough().foregroundStyle(.secondary)
+                    Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                    Picker("", selection: $proposal.suggested) {
+                        ForEach(categories, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .onChange(of: proposal.suggested) { _, _ in proposal.accepted = true }
+                }
+                .font(.subheadline)
+                if let d = proposal.group.descriptions.first, d != proposal.group.merchant {
+                    Text(d).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+                if proposal.confidence != "high" {
+                    Text("Less sure").font(.caption2).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+}
