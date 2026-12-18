@@ -261,11 +261,12 @@ struct SettingsView: View {
                 get: { anthropicKey },
                 set: { anthropicKey = $0; Keychain.set($0.trimmingCharacters(in: .whitespacesAndNewlines), for: AICategorizer.keyName) }))
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Text(OnDeviceCategorizer.statusText).font(.footnote).foregroundStyle(.secondary)
             NavigationLink("Review categories with AI") { AIReviewView(household: household) }
         } header: {
             Text("AI categorization")
         } footer: {
-            Text("With a key from console.anthropic.com, Claude categorizes merchants the app hasn't seen before after each sync, and Review suggests fixes to your history. Your rules and your own choices always win. Only merchant names, bank descriptions and amounts are sent.")
+            Text("Your iPhone's on-device AI categorizes merchants the app hasn't seen before, after each sync; Review suggests fixes to your history. The key (from console.anthropic.com) is optional: with it, merchants the phone isn't sure about go to Claude as names and descriptions with numbers removed. Income and payments to people never leave the phone. Your rules and your own choices always win.")
         }
     }
 

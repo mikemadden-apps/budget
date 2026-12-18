@@ -1,11 +1,14 @@
 import CoreData
 import SwiftUI
 
-/// Categorizes transactions with Claude (Anthropic API, your own key).
+/// Categorizes transactions: Apple's on-device model first (free, nothing
+/// leaves the phone), then Claude (Anthropic API, your own key) only for the
+/// merchants the phone isn't sure about.
 ///
-/// What's sent: merchant names, up to three bank descriptions per merchant,
-/// a typical amount, how many times it appears, the account type and the
-/// bank's category guess. Never account numbers, balances or notes.
+/// What goes to Claude: a merchant name and up to three bank descriptions,
+/// scrubbed of numbers, emails and links. No amounts, dates, account details
+/// or notes. Income and person-to-person payments (Zelle, Venmo, checks)
+/// are never sent.
 ///
 /// - New transactions: after each sync, merchants the app has no rule or
 ///   history for are sent in batches, and the answers are remembered on this
@@ -23,10 +26,27 @@ enum AICategorizer {
         let i: Int
         let merchant: String
         let descriptions: [String]
-        let typicalAmount: Double
-        let count: Int
-        let account: String
-        let bankCategory: String?
+    }
+
+    /// What Claude gets to see of a description: letters only, no card,
+    /// reference, store or phone numbers, emails or links.
+    static func scrub(_ s: String) -> String {
+        var t = s
+        for pattern in [#"\S+@\S+"#, #"https?://\S+"#, #"www\.\S+"#, #"[A-Za-z]*\d[\w\-/#*.]*"#] {
+            t = t.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        t = t.replacingOccurrences(of: #"[#*:]+"#, with: " ", options: .regularExpression)
+        return t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Income and payments to people stay on the device.
+    static func shareable(_ g: Group) -> Bool {
+        if g.id.hasSuffix("|+") { return false }
+        let text = ([g.merchant] + g.descriptions).joined(separator: " ").lowercased()
+        let personal = ["zelle", "venmo", "cash app", "cashapp", "square cash", "paypal transfer", "apple cash",
+                        "check #", "check no", "chk ", "payroll", "direct dep", "transfer to", "transfer from"]
+        return !personal.contains { text.contains($0) }
     }
 
     struct Answer: Decodable {
@@ -77,12 +97,11 @@ enum AICategorizer {
         \(list)
 
         Guidance:
-        - Amounts are signed: negative is money out, positive is money in.
+        - Descriptions have numbers removed for privacy.
         - Payments to a credit card, and money moved between the family's own accounts \
         (including brokerage, 529 and savings transfers), are transfers, not spending: use \
         "Credit Card Payment" or "Transfer".
         - Refunds take the category of what was bought.
-        - Paychecks and direct deposits from employers are "Paychecks".
         - Use the descriptions to tell apart merchants that look alike (e.g. Amazon groceries vs. shopping).
         - confidence: "high" if clear from the name, "medium" if a reasonable guess, "low" if unclear.
         Record every item with the record_categories tool.
@@ -208,8 +227,8 @@ enum AICategorizer {
 
     /// Sends groups to Claude in batches, a few at a time. Calls `progress`
     /// with the number of groups done.
-    static func classify(_ groups: [Group], categories: [CategoryInfo],
-                         progress: @escaping @MainActor (Int) -> Void) async throws -> [String: Answer] {
+    static func classifyWithClaude(_ groups: [Group], categories: [CategoryInfo],
+                                   progress: @escaping @MainActor (Int) -> Void) async throws -> [String: Answer] {
         let batchSize = 50
         let batches = stride(from: 0, to: groups.count, by: batchSize).map {
             Array(groups[$0..<min($0 + batchSize, groups.count)])
@@ -223,9 +242,8 @@ enum AICategorizer {
                 for batch in chunk {
                     tg.addTask {
                         let items = batch.enumerated().map { i, g in
-                            Item(i: i, merchant: g.merchant, descriptions: g.descriptions,
-                                 typicalAmount: (g.typicalAmount * 100).rounded() / 100, count: g.txnIDs.count,
-                                 account: g.account, bankCategory: g.bankCategory)
+                            Item(i: i, merchant: scrub(g.merchant),
+                                 descriptions: g.descriptions.map(scrub).filter { !$0.isEmpty })
                         }
                         let answers = try await classify(items, categories: categories)
                         return answers.compactMap { a in
@@ -240,6 +258,48 @@ enum AICategorizer {
             for (k, a) in results { out[k] = a }
             done += chunk.reduce(0) { $0 + $1.count }
             await progress(min(done, groups.count))
+        }
+        return out
+    }
+
+    // MARK: Hybrid: phone first, then Claude for the rest
+
+    struct Suggestion {
+        let answer: Answer
+        /// "iPhone" or "Claude"
+        let source: String
+    }
+
+    static var canRun: Bool { OnDeviceCategorizer.isAvailable || apiKey != nil }
+
+    /// Runs the on-device model over every group, then sends the groups it
+    /// wasn't confident about (and that are OK to share) to Claude, if you've
+    /// added a key. `progress(phase, done, total)` reports along the way.
+    static func suggest(_ groups: [Group], categories: [CategoryInfo],
+                        progress: @escaping @MainActor (String, Int, Int) -> Void) async throws -> [String: Suggestion] {
+        var out: [String: Suggestion] = [:]
+        if OnDeviceCategorizer.isAvailable {
+            for (n, g) in groups.enumerated() {
+                if Task.isCancelled { break }
+                if let a = await OnDeviceCategorizer.classify(g, categories: categories) {
+                    out[g.id] = Suggestion(answer: a, source: "iPhone")
+                }
+                if n % 5 == 0 || n == groups.count - 1 {
+                    await progress("On this iPhone", n + 1, groups.count)
+                }
+            }
+        }
+        guard apiKey != nil else { return out }
+        let leftovers = groups.filter { g in
+            (out[g.id] == nil || out[g.id]?.answer.confidence == "low") && shareable(g)
+        }
+        guard !leftovers.isEmpty else { return out }
+        await progress("Asking Claude about the rest", 0, leftovers.count)
+        let answers = try await classifyWithClaude(leftovers, categories: categories) { n in
+            progress("Asking Claude about the rest", n, leftovers.count)
+        }
+        for (k, a) in answers where a.confidence != "low" || out[k] == nil {
+            out[k] = Suggestion(answer: a, source: "Claude")
         }
         return out
     }
@@ -271,7 +331,7 @@ enum AICategorizer {
     /// transactions that have no rule, history or remembered answer, then
     /// re-categorizes those transactions.
     static func categorizeNew(household h: Household) async {
-        guard apiKey != nil else { return }
+        guard canRun else { return }
         let ctx = Persistence.shared.newBackgroundContext()
         let since = Date().addingTimeInterval(-120 * 86_400)
         let pending: (groups: [Group], cats: [CategoryInfo])? = await ctx.perform {
@@ -290,8 +350,8 @@ enum AICategorizer {
             return (Array(unknown.prefix(400)), categoryInfo(hh))
         }
         guard let pending, !pending.groups.isEmpty else { return }
-        guard let answers = try? await classify(pending.groups, categories: pending.cats, progress: { _ in }) else { return }
-        remember(answers.filter { $0.value.confidence != "low" }.mapValues(\.category))
+        guard let answers = try? await suggest(pending.groups, categories: pending.cats, progress: { _, _, _ in }) else { return }
+        remember(answers.filter { $0.value.answer.confidence != "low" }.mapValues(\.answer.category))
         await ctx.perform {
             guard let hh = try? ctx.existingObject(with: h.objectID) as? Household else { return }
             let categorizer = Categorizer(household: hh, ctx: ctx)
@@ -315,6 +375,7 @@ struct AIReviewView: View {
         let group: AICategorizer.Group
         var suggested: String
         let confidence: String
+        let source: String
         var accepted = true
         var id: String { group.id }
     }
@@ -322,6 +383,8 @@ struct AIReviewView: View {
     @State private var proposals: [Proposal] = []
     @State private var total = 0
     @State private var done = 0
+    @State private var phase = ""
+    @State private var scanTask: Task<Void, Never>?
     @State private var running = false
     @State private var finished = false
     @State private var error: String?
@@ -335,21 +398,23 @@ struct AIReviewView: View {
         List {
             if !running && !finished {
                 Section {
-                    Text("Claude looks at every merchant in your history (including the Monarch import) and suggests a better category where it disagrees. Nothing changes until you apply.")
-                    Button("Scan all transactions") { Task { await scan() } }
-                        .disabled(AICategorizer.apiKey == nil)
-                    if AICategorizer.apiKey == nil {
-                        Text("Add your Anthropic API key in Settings first.").foregroundStyle(.orange)
+                    Text("Your iPhone's on-device AI looks at every merchant in your history (including the Monarch import) and suggests a better category where it disagrees\(AICategorizer.apiKey == nil ? "" : "; Claude helps with the ones it isn't sure about"). Nothing changes until you apply.")
+                    Button("Scan all transactions") { scanTask = Task { await scan() } }
+                        .disabled(!AICategorizer.canRun)
+                    Text(OnDeviceCategorizer.statusText).font(.footnote).foregroundStyle(.secondary)
+                    if !AICategorizer.canRun {
+                        Text("Turn on Apple Intelligence, or add an Anthropic API key in Settings.").foregroundStyle(.orange)
                     }
                 } footer: {
-                    Text("Sends merchant names, bank descriptions and typical amounts (no account numbers or balances) to Anthropic. A full history usually costs well under $1 with your API key.")
+                    Text("The on-device pass is free and private, and can take a while for a long history; keep the app open. Only merchants it isn't sure about go to Claude, as names and descriptions with numbers removed; income and payments to people never leave the phone.")
                 }
             }
             if running {
                 Section {
                     ProgressView(value: Double(done), total: Double(max(total, 1))) {
-                        Text("Asking Claude about \(total) merchants…")
+                        Text("\(phase): \(done) of \(total) merchants")
                     }
+                    Button("Stop", role: .cancel) { scanTask?.cancel() }
                 }
             }
             if let error {
@@ -402,13 +467,16 @@ struct AIReviewView: View {
         let cats = AICategorizer.categoryInfo(household)
         total = groups.count
         done = 0
+        phase = "Starting"
         do {
-            let answers = try await AICategorizer.classify(groups, categories: cats) { n in done = n }
-            AICategorizer.remember(answers.filter { $0.value.confidence != "low" }.mapValues(\.category))
+            let found = try await AICategorizer.suggest(groups, categories: cats) { p, n, t in
+                phase = p; done = n; total = t
+            }
+            AICategorizer.remember(found.filter { $0.value.answer.confidence != "low" }.mapValues(\.answer.category))
             proposals = groups.compactMap { g in
-                guard let a = answers[g.id], a.confidence != "low", a.category != g.current else { return nil }
-                return Proposal(group: g, suggested: a.category, confidence: a.confidence,
-                                accepted: a.confidence == "high")
+                guard let s = found[g.id], s.answer.confidence != "low", s.answer.category != g.current else { return nil }
+                return Proposal(group: g, suggested: s.answer.category, confidence: s.answer.confidence,
+                                source: s.source, accepted: s.answer.confidence == "high")
             }
             .sorted { $0.group.txnIDs.count > $1.group.txnIDs.count }
         } catch {
@@ -467,8 +535,11 @@ private struct ProposalRow: View {
                 if let d = proposal.group.descriptions.first, d != proposal.group.merchant {
                     Text(d).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if proposal.confidence != "high" {
-                    Text("Less sure").font(.caption2).foregroundStyle(.orange)
+                HStack(spacing: 6) {
+                    Text(proposal.source).font(.caption2).foregroundStyle(.secondary)
+                    if proposal.confidence != "high" {
+                        Text("Less sure").font(.caption2).foregroundStyle(.orange)
+                    }
                 }
             }
         }

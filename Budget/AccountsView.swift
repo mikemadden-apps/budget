@@ -13,6 +13,7 @@ struct AccountsView: View {
     @State private var showManual = false
     @State private var errorText: String?
     @State private var working = false
+    @State private var showHidden = false
 
     init(household: Household) {
         self.household = household
@@ -50,11 +51,24 @@ struct AccountsView: View {
                         }
                     }
                 }
-                let hidden = visible.filter(\.hidden)
+                let hidden = accounts.filter(\.hidden)
                 if !hidden.isEmpty {
-                    Section("Hidden") {
-                        ForEach(hidden) { a in
-                            NavigationLink { AccountDetailView(account: a) } label: { AccountRow(account: a) }
+                    Section {
+                        Button {
+                            withAnimation { showHidden.toggle() }
+                        } label: {
+                            Label(showHidden ? "Hide \(hidden.count) hidden account\(hidden.count == 1 ? "" : "s")"
+                                             : "Show \(hidden.count) hidden account\(hidden.count == 1 ? "" : "s")",
+                                  systemImage: showHidden ? "eye.slash" : "eye")
+                        }
+                        if showHidden {
+                            ForEach(hidden) { a in
+                                NavigationLink { AccountDetailView(account: a) } label: { AccountRow(account: a) }
+                            }
+                        }
+                    } footer: {
+                        if showHidden {
+                            Text("Hidden accounts and their transactions are left out of everything else. Open one and turn off Hide to bring it back.")
                         }
                     }
                 }
