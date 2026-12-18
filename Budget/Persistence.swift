@@ -129,8 +129,12 @@ final class Persistence {
     // MARK: Sharing
 
     func existingShare(for household: Household) -> CKShare? {
-        guard !household.objectID.isTemporaryID else { return nil }
-        return (try? container.fetchShares(matching: [household.objectID]))?[household.objectID]
+        existingShare(id: household.objectID)
+    }
+
+    func existingShare(id: NSManagedObjectID) -> CKShare? {
+        guard !id.isTemporaryID else { return nil }
+        return (try? container.fetchShares(matching: [id]))?[id]
     }
 
     enum ShareProblem: LocalizedError {
@@ -143,24 +147,33 @@ final class Persistence {
         }
     }
 
-    @MainActor
+    /// Creates (or returns) the household's share. All the Core Data and
+    /// CloudKit work runs off the main thread: sharing moves every object in
+    /// the household into a new zone, which holds the store busy, and doing
+    /// that from the main thread froze the app.
     func share(_ household: Household) async throws -> CKShare {
-        if let share = existingShare(for: household), share.url != nil { return share }
-        let deadline = Date().addingTimeInterval(90)
-        while container.record(for: household.objectID) == nil {
-            if Date() > deadline { throw ShareProblem.notUploaded }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-        }
-        let (_, share, _) = try await container.share([household], to: nil)
-        share[CKShare.SystemFieldKey.title] = (household.name ?? "Budget") as CKRecordValue
-        if share.url == nil {
-            for _ in 0..<5 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if let fresh = existingShare(for: household), fresh.url != nil { return fresh }
+        let id = household.objectID
+        let title = household.name ?? "Budget"
+        return try await Task.detached(priority: .userInitiated) { [self] in
+            if let share = existingShare(id: id), share.url != nil { return share }
+            let deadline = Date().addingTimeInterval(120)
+            while container.record(for: id) == nil {
+                if Date() > deadline { throw ShareProblem.notUploaded }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
-            throw ShareProblem.noLink
-        }
-        return share
+            let ctx = newBackgroundContext()
+            let object: NSManagedObject = try await ctx.perform { try ctx.existingObject(with: id) }
+            let (_, share, _) = try await container.share([object], to: nil)
+            share[CKShare.SystemFieldKey.title] = title as CKRecordValue
+            if share.url == nil {
+                for _ in 0..<5 {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let fresh = existingShare(id: id), fresh.url != nil { return fresh }
+                }
+                throw ShareProblem.noLink
+            }
+            return share
+        }.value
     }
 
     func accept(_ metadata: CKShare.Metadata) {
@@ -177,8 +190,9 @@ final class Persistence {
         }
     }
 
-    func participantSummary(for household: Household) -> String? {
-        guard let share = existingShare(for: household) else { return nil }
+    /// Who the household is shared with. Call off the main thread.
+    func participantSummary(id: NSManagedObjectID) -> String? {
+        guard let share = existingShare(id: id) else { return nil }
         let others = share.participants.filter { $0 != share.currentUserParticipant }
         let names = others.compactMap { p -> String? in
             if let c = p.userIdentity.nameComponents {

@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var errorText: String?
     @State private var removing: BankConnection?
     @State private var shareWorking = false
+    @State private var sharedWith: String?
 
     init(household: Household) {
         self.household = household
@@ -49,6 +50,10 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task(id: shareWorking) {
+                let id = household.objectID
+                sharedWith = await Task.detached { Persistence.shared.participantSummary(id: id) }.value
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.commaSeparatedText, .plainText, .data]) { result in
                 runImport(result)
             }
@@ -88,7 +93,7 @@ struct SettingsView: View {
                         if shareWorking { ProgressView() }
                     }
                 }
-                if let who = Persistence.shared.participantSummary(for: household) {
+                if let who = sharedWith {
                     LabeledContent("Shared with", value: who)
                 }
             }
