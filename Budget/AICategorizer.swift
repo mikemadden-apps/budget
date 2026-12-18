@@ -1,5 +1,6 @@
 import CoreData
 import SwiftUI
+import UIKit
 
 /// Categorizes transactions: Apple's on-device model first (free, nothing
 /// leaves the phone), then Claude (Anthropic API, your own key) only for the
@@ -414,6 +415,8 @@ struct AIReviewView: View {
                     ProgressView(value: Double(done), total: Double(max(total, 1))) {
                         Text("\(phase): \(done) of \(total) merchants")
                     }
+                    Text("The screen stays on until the scan finishes; keep the app open.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Button("Stop", role: .cancel) { scanTask?.cancel() }
                 }
             }
@@ -461,7 +464,14 @@ struct AIReviewView: View {
         running = true
         error = nil
         appliedCount = nil
-        defer { running = false; finished = true }
+        // Keep the screen on (no auto-lock) while scanning; iOS pauses apps
+        // when the phone locks.
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            running = false
+            finished = true
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         let pred = NSPredicate(format: "household == %@ AND (account == nil OR account.hidden == NO)", household)
         let groups = AICategorizer.groups(predicate: pred, ctx: ctx)
         let cats = AICategorizer.categoryInfo(household)
