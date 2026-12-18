@@ -29,20 +29,22 @@ struct RootView: View {
 struct MainTabs: View {
     @ObservedObject var household: Household
     @AppStorage("selectedTab") private var tab = "overview"
+    /// Bumped when an account is hidden or shown, so lists refetch.
+    @AppStorage("hiddenVersion") private var hiddenVersion = 0
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Overview", systemImage: "house", value: "overview") {
-                OverviewView(household: household)
+                OverviewView(household: household).id(hiddenVersion)
             }
             Tab("Transactions", systemImage: "list.bullet.rectangle", value: "transactions") {
-                NavigationStack { TransactionsView(household: household) }
+                NavigationStack { TransactionsView(household: household) }.id(hiddenVersion)
             }
             Tab("Budget", systemImage: "chart.pie", value: "budget") {
-                BudgetView(household: household)
+                BudgetView(household: household).id(hiddenVersion)
             }
             Tab("Recurring", systemImage: "arrow.triangle.2.circlepath", value: "recurring") {
-                RecurringView(household: household)
+                RecurringView(household: household).id(hiddenVersion)
             }
             Tab("Accounts", systemImage: "building.columns", value: "accounts") {
                 AccountsView(household: household)

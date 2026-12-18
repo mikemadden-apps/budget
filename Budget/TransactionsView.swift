@@ -35,6 +35,11 @@ struct TransactionsView: View {
         case .account(let id):
             if let a = try? ctx.existingObject(with: id) { parts.append(NSPredicate(format: "account == %@", a)) }
         }
+        // Hidden accounts' transactions stay out of lists, except when you
+        // open that account's own transactions.
+        if case .account = filter {} else {
+            parts.append(NSPredicate(format: "account == nil OR account.hidden == NO"))
+        }
         let q = search.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty {
             parts.append(NSPredicate(format: "merchant CONTAINS[cd] %@ OR originalDescription CONTAINS[cd] %@ OR notes CONTAINS[cd] %@ OR category.name CONTAINS[cd] %@",

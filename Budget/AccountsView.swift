@@ -106,7 +106,7 @@ struct AccountsView: View {
     }
 
     @ViewBuilder private var netWorthHeader: some View {
-        let live = accounts.filter { $0.includeInNetWorth && $0.source != "monarch" }
+        let live = accounts.filter { $0.includeInNetWorth && !$0.hidden && $0.source != "monarch" }
         let assets = live.map(\.balance).filter { $0 > 0 }.reduce(0, +)
         let debts = live.map(\.balance).filter { $0 < 0 }.reduce(0, +)
         let points = Analytics.netWorthSeries(household)
@@ -253,7 +253,13 @@ struct AccountDetailView: View {
             Section {
                 Toggle("Include in budgets", isOn: Binding(get: { account.includeInBudget }, set: { account.includeInBudget = $0 }))
                 Toggle("Include in net worth", isOn: Binding(get: { account.includeInNetWorth }, set: { account.includeInNetWorth = $0 }))
-                Toggle("Hide", isOn: Binding(get: { account.hidden }, set: { account.hidden = $0 }))
+                Toggle("Hide", isOn: Binding(get: { account.hidden }, set: {
+                    account.hidden = $0
+                    Persistence.shared.save()
+                    // Lists filter on the account's hidden flag; this makes them refetch.
+                    UserDefaults.standard.set(UserDefaults.standard.integer(forKey: "hiddenVersion") + 1,
+                                              forKey: "hiddenVersion")
+                }))
             } footer: {
                 Text(account.source == "simplefin"
                      ? "SimpleFIN accounts bring in transactions only when Include in budgets is on (from the next sync)."

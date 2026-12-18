@@ -13,11 +13,11 @@ enum Analytics {
     }
 
     /// Transactions that count toward budgets: not hidden, not transfers,
-    /// in accounts that are in the budget.
+    /// in accounts that are in the budget and not hidden.
     static func budgetPredicate(_ h: Household, from: Date, to: Date) -> NSPredicate {
         NSPredicate(format: """
             household == %@ AND hidden == NO AND date >= %@ AND date < %@ \
-            AND (account == nil OR account.includeInBudget == YES) \
+            AND (account == nil OR (account.includeInBudget == YES AND account.hidden == NO)) \
             AND (category == nil OR category.isTransfer == NO)
             """, h, from as NSDate, to as NSDate)
     }
@@ -153,6 +153,7 @@ enum Analytics {
         let req = NSFetchRequest<Txn>(entityName: "Txn")
         req.predicate = NSPredicate(format: """
             household == %@ AND date >= %@ AND pending == NO \
+            AND (account == nil OR account.hidden == NO) \
             AND (category == nil OR category.isTransfer == NO)
             """, h, since as NSDate)
         req.sortDescriptors = [NSSortDescriptor(key: "date", ascending: true)]
@@ -221,7 +222,7 @@ enum Analytics {
     }
 
     static func netWorthSeries(_ h: Household) -> [NetWorthPoint] {
-        let accounts = (h.accounts ?? []).filter { $0.includeInNetWorth && $0.source != "monarch" }
+        let accounts = (h.accounts ?? []).filter { $0.includeInNetWorth && !$0.hidden && $0.source != "monarch" }
         var events: [(Date, NSManagedObjectID, Double)] = []
         for a in accounts {
             for s in a.snapshots ?? [] { if let d = s.day { events.append((d, a.objectID, s.balance)) } }
