@@ -20,6 +20,11 @@ jobs:
           echo "Using $XCODE"
           sudo xcode-select --switch "$XCODE/Contents/Developer"
 
+      - name: Check duplicate cleanup
+        run: |
+          swiftc Budget/Model.swift Budget/Duplicates.swift Checks/main.swift -o /tmp/check
+          /tmp/check
+
       - name: Generate Xcode project
         run: |
           brew install xcodegen
