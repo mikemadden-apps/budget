@@ -222,8 +222,12 @@ enum AICategorizer {
     }
 
     static func categoryInfo(_ h: Household) -> [CategoryInfo] {
-        (h.categories ?? []).sorted { $0.sortOrder < $1.sortOrder }
+        // Two categories can share a name (nothing prevents it), but the
+        // models need a list of distinct choices.
+        var seen = Set<String>()
+        return (h.categories ?? []).sorted { $0.sortOrder < $1.sortOrder }
             .compactMap { c in c.name.map { CategoryInfo(name: $0, group: c.group ?? "Other") } }
+            .filter { seen.insert($0.name).inserted }
     }
 
     /// Sends groups to Claude in batches, a few at a time. Calls `progress`
@@ -602,7 +606,8 @@ struct AIReviewView: View {
     }
 
     private func apply() {
-        let byName = Dictionary(uniqueKeysWithValues: (household.categories ?? []).compactMap { c in c.name.map { ($0, c) } })
+        let byName = Dictionary((household.categories ?? []).sorted { $0.sortOrder < $1.sortOrder }
+            .compactMap { c in c.name.map { ($0, c) } }, uniquingKeysWith: { first, _ in first })
         var n = 0
         for p in proposals where p.accepted {
             guard let c = byName[p.suggested] else { continue }

@@ -35,6 +35,7 @@ final class SyncMonitor: ObservableObject {
             MainActor.assumeIsolated {
                 SyncMonitor.shared.add(Entry(date: event.endDate ?? Date(), kind: kind + store,
                                              succeeded: event.succeeded, detail: detail))
+                if event.type == .import, event.succeeded { SyncEngine.shared.removeDuplicatesSoon() }
             }
         }
     }
