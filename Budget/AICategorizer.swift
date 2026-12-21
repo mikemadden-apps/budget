@@ -8,7 +8,7 @@ import UIKit
 ///
 /// What goes to Claude: a merchant name and up to three bank descriptions,
 /// scrubbed of numbers, emails and links. No amounts, dates, account details
-/// or notes. Income and person-to-person payments (Zelle, Venmo, checks)
+/// or notes. Income, checks and anything through PayPal, Venmo or Zelle
 /// are never sent.
 ///
 /// - New transactions: after each sync, merchants the app has no rule or
@@ -44,10 +44,7 @@ enum AICategorizer {
     /// Income and payments to people stay on the device.
     static func shareable(_ g: Group) -> Bool {
         if g.id.hasSuffix("|+") { return false }
-        let text = ([g.merchant] + g.descriptions).joined(separator: " ").lowercased()
-        let personal = ["zelle", "venmo", "cash app", "cashapp", "square cash", "paypal transfer", "apple cash",
-                        "check #", "check no", "chk ", "payroll", "direct dep", "transfer to", "transfer from"]
-        return !personal.contains { text.contains($0) }
+        return !AIPolicy.mayBePersonal([g.merchant] + g.descriptions, bankCategory: g.bankCategory)
     }
 
     struct Answer: Codable {
@@ -384,6 +381,22 @@ enum AICategorizer {
         if let data = try? JSONEncoder().encode(c) { try? data.write(to: cacheURL, options: .atomic) }
     }
 
+    // MARK: Merchants without a confident answer (this device)
+
+    private static var askedURL: URL { cacheURL.deletingLastPathComponent().appendingPathComponent("ai-asked.json") }
+
+    static func askedBefore() -> [String: AIPolicy.Asked] {
+        guard let data = try? Data(contentsOf: askedURL),
+              let d = try? JSONDecoder().decode([String: AIPolicy.Asked].self, from: data) else { return [:] }
+        return d
+    }
+
+    private static func rememberAsked(_ new: [String: AIPolicy.Asked]) {
+        guard !new.isEmpty else { return }
+        let all = askedBefore().merging(new) { _, n in n }
+        if let data = try? JSONEncoder().encode(all) { try? data.write(to: askedURL, options: .atomic) }
+    }
+
     // MARK: After a sync
 
     /// Asks Claude about merchants in recent, not-hand-categorized
@@ -396,12 +409,15 @@ enum AICategorizer {
         let pending: (groups: [Group], cats: [CategoryInfo])? = await ctx.perform {
             guard let hh = try? ctx.existingObject(with: h.objectID) as? Household else { return nil }
             let known = cache()
+            let asked = askedBefore()
+            let hasKey = apiKey != nil
             let categorizer = Categorizer(household: hh, ctx: ctx)
             let pred = NSPredicate(format: "household == %@ AND categoryLocked == NO AND date >= %@ AND source IN %@",
                                    hh, since as NSDate, ["plaid", "simplefin"])
             let all = groups(predicate: pred, ctx: ctx)
             let unknown = all.filter { g in
-                guard known[g.id] == nil else { return false }
+                guard known[g.id] == nil,
+                      AIPolicy.shouldAsk(asked[g.id], claudeAvailable: hasKey && shareable(g)) else { return false }
                 // Skip merchants your rules or past choices already decide.
                 guard let first = g.txnIDs.first, let t = try? ctx.existingObject(with: first) as? Txn else { return false }
                 return !categorizer.decidesWithoutAI(t)
@@ -411,6 +427,11 @@ enum AICategorizer {
         guard let pending, !pending.groups.isEmpty else { return }
         guard let answers = try? await suggest(pending.groups, categories: pending.cats, progress: { _, _, _ in }) else { return }
         remember(answers.filter { $0.value.answer.confidence != "low" }.mapValues(\.answer.category))
+        // Note the unsure ones too, so they aren't asked about after every
+        // sync. (An empty on-device answer means the model failed: try again.)
+        rememberAsked(answers.filter { $0.value.answer.confidence == "low" }
+            .filter { $0.value.source == "Claude" || !$0.value.answer.category.isEmpty }
+            .mapValues { AIPolicy.Asked(at: Date(), claude: $0.source == "Claude") })
         await ctx.perform {
             guard let hh = try? ctx.existingObject(with: h.objectID) as? Household else { return }
             let categorizer = Categorizer(household: hh, ctx: ctx)
@@ -486,7 +507,7 @@ struct AIReviewView: View {
                         Text("Turn on Apple Intelligence, or add an Anthropic API key in Settings.").foregroundStyle(.orange)
                     }
                 } footer: {
-                    Text("The on-device pass is free and private, and can take a while for a long history. Only merchants it isn't sure about go to Claude, as names and descriptions with numbers removed; income and payments to people never leave the phone.")
+                    Text("The on-device pass is free and private, and can take a while for a long history. Only merchants it isn't sure about go to Claude, as names and descriptions with numbers removed; income, checks and anything through PayPal, Venmo or Zelle stay on the phone.")
                 }
             }
             if running {

@@ -266,7 +266,7 @@ struct SettingsView: View {
         } header: {
             Text("AI categorization")
         } footer: {
-            Text("Your iPhone's on-device AI categorizes merchants the app hasn't seen before, after each sync; Review suggests fixes to your history. The key (from console.anthropic.com) is optional: with it, merchants the phone isn't sure about go to Claude as names and descriptions with numbers removed. Income and payments to people never leave the phone. Your rules and your own choices always win.")
+            Text("Your iPhone's on-device AI categorizes merchants the app hasn't seen before, after each sync; Review suggests fixes to your history. The key (from console.anthropic.com) is optional: with it, merchants the phone isn't sure about go to Claude as names and descriptions with numbers removed. Income, checks and anything through PayPal, Venmo or Zelle stay on the phone. Your rules and your own choices always win.")
         }
     }
 
