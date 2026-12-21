@@ -33,6 +33,30 @@ final class SyncEngine: ObservableObject {
         Task { await syncAll(force: false) }
     }
 
+    private var cleanup: Task<Void, Never>?
+
+    /// Merges duplicates once things settle after an iCloud download, which is
+    /// when another device's copies of the same transactions show up.
+    func removeDuplicatesSoon() {
+        guard !persistence.inMemory, canSync else { return }
+        cleanup?.cancel()
+        cleanup = Task {
+            repeat {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { return }
+            } while isSyncing
+            // Holds off a bank sync for the moment this takes.
+            isSyncing = true
+            defer { isSyncing = false }
+            let ctx = persistence.newBackgroundContext()
+            await ctx.perform {
+                guard let h = Persistence.shared.currentHousehold(in: ctx) else { return }
+                Duplicates.remove(household: h, ctx: ctx)
+                Self.save(ctx)
+            }
+        }
+    }
+
     func syncAll(force: Bool) async {
         guard !isSyncing, !persistence.inMemory else { return }
         isSyncing = true
@@ -61,6 +85,7 @@ final class SyncEngine: ObservableObject {
 
         await ctx.perform {
             if let h = Persistence.shared.currentHousehold(in: ctx) {
+                Duplicates.remove(household: h, ctx: ctx)
                 MonarchImporter.reconcile(household: h, ctx: ctx)
                 Self.snapshotBalances(household: h, ctx: ctx)
             }
@@ -229,10 +254,17 @@ final class SyncEngine: ObservableObject {
         let allIDs = added.map(\.transactionId) + modified.map(\.transactionId) + removed
             + added.compactMap(\.pendingTransactionId)
         var existing: [String: Txn] = [:]
+        let removedIDs = Set(removed)
+        var toDelete: [Txn] = []
         if !allIDs.isEmpty {
             let req = NSFetchRequest<Txn>(entityName: "Txn")
             req.predicate = NSPredicate(format: "household == %@ AND externalID IN %@", h, allIDs)
-            for t in (try? ctx.fetch(req)) ?? [] { if let e = t.externalID { existing[e] = t } }
+            for t in (try? ctx.fetch(req)) ?? [] {
+                guard let e = t.externalID else { continue }
+                existing[e] = t
+                // Every copy, in case another device's duplicate isn't merged yet.
+                if removedIDs.contains(e) { toDelete.append(t) }
+            }
         }
 
         func fill(_ t: Txn, _ p: PlaidClient.PlaidTxn) {
@@ -275,9 +307,7 @@ final class SyncEngine: ObservableObject {
             existing[p.transactionId] = t
         }
 
-        for id in removed {
-            if let t = existing[id] { ctx.delete(t) }
-        }
+        for t in toDelete { ctx.delete(t) }
     }
 
     // MARK: SimpleFIN
