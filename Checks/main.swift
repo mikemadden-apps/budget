@@ -212,4 +212,41 @@ do {
     expect(rollover.isOneOffTransfer && rollover.category == move && !rollover.countsInTotals, "one-time transfer left out")
     expect(!out1.countsInTotals && zelle.countsInTotals, "day totals skip payments, keep spending")
 }
+
+print("-- AI suggestions")
+do {
+    func k(_ n: String, _ g: String, _ t: Bool = false) -> AIPolicy.Kind { .init(name: n, group: g, isTransfer: t) }
+    let transfer = k("Transfer", "Transfers", true), pay = k("Credit Card Payment", "Transfers", true)
+    let shopping = k("Shopping", "Shopping"), clothing = k("Clothing", "Shopping")
+    func ok(_ new: AIPolicy.Kind, _ old: AIPolicy.Kind?) -> Bool { AIPolicy.worthSuggesting(new, over: old) }
+    expect(!ok(k("Internet & Cable", "Bills & Utilities"), transfer), "no transfer to Internet & Cable")
+    expect(!ok(shopping, clothing) && ok(clothing, shopping), "no Clothing to Shopping, but the reverse is fine")
+    expect(!ok(k("Loan Repayment", "Financial"), pay) && !ok(k("Auto Payment", "Auto & Transport"), pay),
+           "no card payment to Loan Repayment or Auto Payment")
+    expect(ok(shopping, nil) && ok(shopping, k("Uncategorized", "Other")), "uncategorized can become anything")
+    expect(ok(pay, k("Loan Repayment", "Financial")), "a misfiled payment can become a card payment")
+    expect(AIPolicy.isMoneyMovement(["Chase", "CHASE CREDIT CRD AUTOPAY"], bankCategory: nil), "card autopay isn't asked about")
+    expect(!AIPolicy.isMoneyMovement(["Pepco", "PEPCO AUTOPAY"], bankCategory: "RENT_AND_UTILITIES|X"), "a utility on autopay is")
+    expect(!AIPolicy.usable(category: "Gas", confidence: "medium", fromClaude: false)
+           && AIPolicy.usable(category: "Gas", confidence: "medium", fromClaude: true)
+           && AIPolicy.usable(category: "Gas", confidence: "high", fromClaude: false), "the phone has to be sure")
+}
+print("-- Whose category")
+do {
+    let container = NSPersistentContainer(name: "Own", managedObjectModel: ManagedModel.shared)
+    let desc = NSPersistentStoreDescription()
+    desc.type = NSInMemoryStoreType
+    container.persistentStoreDescriptions = [desc]
+    container.loadPersistentStores { _, e in if let e { fatalError("\(e)") } }
+    let t = Txn(context: container.viewContext)
+    t.source = "monarch"; t.categoryLocked = true
+    expect(!t.isYours, "Monarch's import isn't yours")
+    t.markAsYours()
+    expect(t.isYours, "until you change it here")
+    let p = Txn(context: container.viewContext)
+    p.source = "plaid"; p.plaidCategory = "X|Y"
+    expect(!p.isYours, "the bank's isn't")
+    p.markAsYours()
+    expect(p.isYours && p.plaidCategory == "X|Y", "your pick is, and the bank's label stays")
+}
 exit(failures == 0 ? 0 : 1)

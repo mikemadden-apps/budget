@@ -36,7 +36,8 @@ enum OnDeviceCategorizer {
     }
 
     /// One merchant at a time (the on-device model has a small context).
-    static func classify(_ g: AICategorizer.Group, categories: [AICategorizer.CategoryInfo]) async -> AICategorizer.Answer? {
+    static func classify(_ g: AICategorizer.Group, categories: [AICategorizer.CategoryInfo],
+                         examples: [Categorizer.Example] = []) async -> AICategorizer.Answer? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             guard isAvailable else { return nil }
@@ -49,7 +50,8 @@ enum OnDeviceCategorizer {
             You categorize a household's bank and credit card transactions. Choose the one category \
             that fits the merchant best from this list:
             \(list)
-            Card payments and moves between the household's own accounts are "Credit Card Payment" or \
+            "Autopay" says nothing about the category: "Auto Payment" is only for a car loan or lease. \
+            Pick the most specific category that fits. Card payments and moves between the household's own accounts are "Credit Card Payment" or \
             "Transfer". Confidence is "high" only if the merchant is clearly recognizable; otherwise \
             "medium" or "low".
             """
@@ -57,6 +59,17 @@ enum OnDeviceCategorizer {
             if !g.descriptions.isEmpty { prompt += "Bank descriptions: \(g.descriptions.joined(separator: " | "))\n" }
             prompt += "Typical amount: \(String(format: "%.2f", g.typicalAmount)) (negative = money out)\n"
             prompt += "Account type: \(g.account)\n"
+            if let c = g.current, c != "Uncategorized" { prompt += "Filed now as: \(c) (keep it unless clearly wrong)\n" }
+            // Merchants that share a word with this one, then the most common.
+            let key = g.id.split(separator: "|").first.map(String.init) ?? ""
+            let words = Set(key.split(separator: " ").filter { $0.count > 3 })
+            let others = examples.filter { $0.key != key }
+            let similar = others.filter { !words.isDisjoint(with: $0.key.split(separator: " ")) }.prefix(5)
+            let shown = Array(similar) + others.prefix(12 - similar.count)
+            if !shown.isEmpty {
+                prompt += "How this household files others:\n"
+                    + shown.map { "- \($0.merchant): \($0.category)" }.joined(separator: "\n") + "\n"
+            }
             if let b = g.bankCategory, !b.isEmpty { prompt += "Bank's category: \(b)\n" }
 
             do {
