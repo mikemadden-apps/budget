@@ -75,15 +75,51 @@ struct SimpleFINClient {
         let accounts: [SFAccount]
     }
 
-    /// Accounts with balances, and transactions posted since `since` (nil = balances only).
-    func accounts(since: Date?) async throws -> AccountSet {
+    struct Window: Equatable {
+        let start: Date
+        /// Not included; nil = up to now.
+        let end: Date?
+    }
+
+    /// The date ranges to ask for. Normally the last sync plus a week of
+    /// overlap for late postings. When a bank's connection breaks, its balance
+    /// date stops moving, so going back to the oldest one picks up whatever
+    /// was missed once it's fixed. `balanceDates` are those of the accounts
+    /// that bring in transactions (nil = unknown, so go back all the way).
+    ///
+    /// SimpleFIN allows 90 days per request and reports a notice as an error
+    /// above 45, so longer spans are split.
+    static func windows(lastSync: Date?, balanceDates: [Date?], now: Date = Date()) -> [Window] {
+        let day: TimeInterval = 86_400
+        let piece = 44 * day
+        let oldest = now.addingTimeInterval(-2 * piece)
+        var start = oldest
+        if let lastSync {
+            let from = balanceDates.map { $0 ?? oldest }.reduce(lastSync, min)
+            start = max(oldest, from.addingTimeInterval(-7 * day))
+        }
+        var out: [Window] = []
+        while now.timeIntervalSince(start) > piece {
+            let end = start.addingTimeInterval(piece)
+            out.append(Window(start: start, end: end))
+            start = end
+        }
+        out.append(Window(start: start, end: nil))
+        return out
+    }
+
+    /// Accounts with balances, and transactions posted from `since` up to
+    /// `until` (nil `since` = balances only).
+    func accounts(since: Date?, until: Date? = nil) async throws -> AccountSet {
         guard var comps = URLComponents(string: accessURL),
               let user = comps.user, let pass = comps.password else { throw SFError.badAccessURL }
         comps.user = nil
         comps.password = nil
         comps.path += "/accounts"
         if let since {
-            comps.queryItems = [URLQueryItem(name: "start-date", value: String(Int(since.timeIntervalSince1970)))]
+            var items = [URLQueryItem(name: "start-date", value: String(Int(since.timeIntervalSince1970)))]
+            if let until { items.append(URLQueryItem(name: "end-date", value: String(Int(until.timeIntervalSince1970)))) }
+            comps.queryItems = items
         } else {
             comps.queryItems = [URLQueryItem(name: "balances-only", value: "1")]
         }

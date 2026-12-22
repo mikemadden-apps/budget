@@ -1,5 +1,5 @@
-// Runs Duplicates.remove against an in-memory store. Used by "0. Check build":
-//   swiftc Budget/Model.swift Budget/Duplicates.swift Checks/main.swift -o check && ./check
+// Checks for the parts of the app that are easy to get wrong, run by "0. Check build".
+// See .github/workflows/check_build.yml for the command.
 import CoreData
 import Foundation
 
@@ -78,4 +78,48 @@ func run(reversed: Bool) {
 
 run(reversed: false)
 run(reversed: true)
+
+print("-- SimpleFIN windows")
+do {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func ago(_ d: Double) -> Date { now.addingTimeInterval(-d * 86_400) }
+    func w(_ last: Date?, _ dates: [Date?]) -> [SimpleFINClient.Window] {
+        SimpleFINClient.windows(lastSync: last, balanceDates: dates, now: now)
+    }
+    let all = [SimpleFINClient.Window(start: ago(88), end: ago(44)), .init(start: ago(44), end: nil)]
+    expect(w(ago(1), [ago(1), ago(0)]) == [.init(start: ago(8), end: nil)], "healthy: last sync plus a week")
+    expect(w(ago(1), []) == [.init(start: ago(8), end: nil)], "no budget accounts: same")
+    expect(w(ago(1), [ago(1), ago(21)]) == [.init(start: ago(28), end: nil)], "broken 3 weeks: goes back 4")
+    expect(w(ago(1), [ago(60)]) == [.init(start: ago(67), end: ago(23)), .init(start: ago(23), end: nil)],
+           "broken 60 days: two requests, no gap between them")
+    expect(w(ago(1), [ago(400)]) == all, "never more than 88 days")
+    expect(w(ago(1), [nil]) == all, "unknown balance date: all the way back")
+    expect(w(nil, []) == all, "first sync: all the way back")
+}
+
+print("-- What may go to Claude")
+do {
+    func personal(_ t: String..., bank: String? = nil) -> Bool { AIPolicy.mayBePersonal(t, bankCategory: bank) }
+    expect(personal("John Smith", "PAYPAL *JOHNSMITH 4029357733"), "PayPal to a person")
+    expect(personal("PayPal", "PAYPAL INST XFER"), "PayPal transfer")
+    expect(personal("PP*JANEDOE"), "PP* short form")
+    expect(personal("Zelle payment to Jane"), "Zelle")
+    expect(personal("VENMO *Jane-Doe"), "Venmo")
+    expect(personal("CHECK 1234"), "check with a number")
+    expect(personal("Jane Doe", bank: "TRANSFER_OUT|TRANSFER_OUT_ACCOUNT_TRANSFER"), "bank calls it a transfer")
+    expect(!personal("Giant Food", "GIANT 0378 WASHINGTON DC", bank: "FOOD_AND_DRINK|FOOD_AND_DRINK_GROCERIES"), "grocery store is fine")
+    expect(!personal("Checkers", "CHECKERS DRIVE IN"), "Checkers isn't a check")
+    expect(!personal("Apple", "APPLE.COM/BILL"), "ordinary merchant is fine")
+}
+
+print("-- Asking again")
+do {
+    let now = Date()
+    let recent = now.addingTimeInterval(-86_400), old = now.addingTimeInterval(-31 * 86_400)
+    expect(AIPolicy.shouldAsk(nil, claudeAvailable: true, now: now), "new merchant: ask")
+    expect(!AIPolicy.shouldAsk(.init(at: recent, claude: true), claudeAvailable: true, now: now), "Claude unsure yesterday: don't")
+    expect(!AIPolicy.shouldAsk(.init(at: recent, claude: false), claudeAvailable: false, now: now), "phone unsure, no Claude: don't")
+    expect(AIPolicy.shouldAsk(.init(at: recent, claude: false), claudeAvailable: true, now: now), "phone unsure, Claude now available: ask")
+    expect(AIPolicy.shouldAsk(.init(at: old, claude: true), claudeAvailable: true, now: now), "a month later: ask")
+}
 exit(failures == 0 ? 0 : 1)

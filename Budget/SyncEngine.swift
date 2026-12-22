@@ -343,20 +343,28 @@ final class SyncEngine: ObservableObject {
 
     private func syncSimpleFIN(_ objectID: NSManagedObjectID, client: SimpleFINClient,
                                ctx: NSManagedObjectContext) async -> String? {
-        let lastSync: Date? = await ctx.perform { (ctx.object(with: objectID) as? BankConnection)?.lastSync }
-        // First time: 90 days. After that, a week of overlap to catch late postings.
-        let since = lastSync.map { $0.addingTimeInterval(-7 * 86400) } ?? Date().addingTimeInterval(-90 * 86400)
+        let windows: [SimpleFINClient.Window] = await ctx.perform {
+            let c = ctx.object(with: objectID) as? BankConnection
+            // A hand-entered balance's date says nothing about the connection.
+            let dates = (c?.accounts ?? []).filter(\.includeInBudget).map { $0.isManualOverride ? nil : $0.balanceDate }
+            return SimpleFINClient.windows(lastSync: c?.lastSync, balanceDates: dates)
+        }
         do {
-            let set = try await client.accounts(since: since)
+            var sets: [SimpleFINClient.AccountSet] = []
+            for w in windows { sets.append(try await client.accounts(since: w.start, until: w.end)) }
+            let fetched = sets
+            var errors: [String] = []
+            for e in fetched.flatMap(\.errors) where !errors.contains(e) { errors.append(e) }
+            let problems = errors
             await ctx.perform {
                 guard let c = ctx.object(with: objectID) as? BankConnection, let h = c.household else { return }
-                Self.applySimpleFIN(connection: c, household: h, set: set, ctx: ctx)
+                for set in fetched { Self.applySimpleFIN(connection: c, household: h, set: set, ctx: ctx) }
                 c.lastSync = Date()
-                c.status = set.errors.isEmpty ? "ok" : "error"
-                c.lastError = set.errors.isEmpty ? nil : set.errors.joined(separator: "\n")
+                c.status = problems.isEmpty ? "ok" : "error"
+                c.lastError = problems.isEmpty ? nil : problems.joined(separator: "\n")
                 Self.save(ctx)
             }
-            return set.errors.isEmpty ? nil : "SimpleFIN: " + set.errors.joined(separator: "; ")
+            return problems.isEmpty ? nil : "SimpleFIN: " + problems.joined(separator: "; ")
         } catch {
             await ctx.perform {
                 if let c = ctx.object(with: objectID) as? BankConnection {
@@ -409,7 +417,11 @@ final class SyncEngine: ObservableObject {
             let req = NSFetchRequest<Txn>(entityName: "Txn")
             req.predicate = NSPredicate(format: "household == %@ AND externalID IN %@", h, ids)
             var existing: [String: Txn] = [:]
-            for t in (try? ctx.fetch(req)) ?? [] { if let e = t.externalID { existing[e] = t } }
+            for t in (try? ctx.fetch(req)) ?? [] {
+                // Banks may reuse a transaction ID in a different account.
+                guard let e = t.externalID, t.account == nil || t.account == a else { continue }
+                existing[e] = t
+            }
             for st in txns {
                 let ext = "sf:" + st.id
                 let t = existing[ext] ?? { () -> Txn in
