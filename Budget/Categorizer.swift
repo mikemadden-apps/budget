@@ -83,6 +83,7 @@ struct Categorizer {
     /// Group for a category name Monarch uses that isn't in the defaults.
     static func guessGroup(for name: String) -> String {
         let n = name.lowercased()
+        if InvestmentAccounts.tradeCategories.contains(n) { return "Transfers" }
         let table: [(String, String)] = [
             ("income", "Income"), ("paycheck", "Income"), ("dividend", "Income"), ("interest", "Income"),
             ("transfer", "Transfers"), ("credit card payment", "Transfers"), ("balance adjust", "Transfers"),

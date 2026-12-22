@@ -249,4 +249,38 @@ do {
     p.markAsYours()
     expect(p.isYours && p.plaidCategory == "X|Y", "your pick is, and the bank's label stays")
 }
+
+print("-- Investment accounts")
+do {
+    for n in ["401(K) PLAN FOR ACME AND COMPANIES - **1111 (...1111)", "Rollover IRA Brokerage Account", "Roth IRA",
+              "My 401k", "NY 529", "ACME SUPPLEMENTAL RETIREMENT INVESTMENT PLAN"] {
+        expect(InvestmentAccounts.looksLikeOne(n), "investment: \(n)")
+    }
+    for n in ["Miranda's Checking (...4010)", "Spending (...5290)", "Sapphire Preferred", "Mirage Card"] {
+        expect(!InvestmentAccounts.looksLikeOne(n), "not one: \(n)")
+    }
+    let container = NSPersistentContainer(name: "Inv", managedObjectModel: ManagedModel.shared)
+    let desc = NSPersistentStoreDescription()
+    desc.type = NSInMemoryStoreType
+    container.persistentStoreDescriptions = [desc]
+    container.loadPersistentStores { _, e in if let e { fatalError("\(e)") } }
+    let ctx = container.viewContext
+    let h = Household(context: ctx)
+    let buy = BudgetCategory(context: ctx)
+    buy.name = "Buy"; buy.group = "Other"; buy.household = h
+    func account(_ name: String, _ source: String) -> Account {
+        let a = Account(context: ctx)
+        a.name = name; a.source = source; a.includeInBudget = true; a.household = h
+        return a
+    }
+    let old = account("Old 401k", "monarch"), plan = account("Company Plan", "monarch")
+    let checking = account("Old Checking", "monarch"), live = account("Brokerage", "plaid")
+    let t = Txn(context: ctx)
+    t.category = buy; t.account = plan; t.household = h
+    InvestmentAccounts.fixTradeCategories(h)
+    expect(buy.isTransfer && buy.group == "Transfers", "Buy is a transfer")
+    expect(InvestmentAccounts.takeOffBudget([old, plan, checking, live]) == 2 && !old.includeInBudget && !plan.includeInBudget,
+           "imported investment accounts come off budget, by name or by trades")
+    expect(checking.includeInBudget && live.includeInBudget, "imported checking and linked accounts are left alone")
+}
 exit(failures == 0 ? 0 : 1)
