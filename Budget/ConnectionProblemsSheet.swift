@@ -14,7 +14,7 @@ struct ConnectionProblemsSheet: View {
                 if !simpleFIN.isEmpty {
                     Section {
                         ForEach(simpleFIN) { row($0) }
-                        Link(destination: URL(string: "https://bridge.simplefin.org/auth/login")!) {
+                        Link(destination: URL(string: "https://bridge.simplefin.org/")!) {
                             Label("Fix at SimpleFIN", systemImage: "arrow.up.right.square")
                         }
                     } header: {

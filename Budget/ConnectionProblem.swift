@@ -35,9 +35,9 @@ struct ConnectionProblem: Equatable, Identifiable {
 
     static func headline(_ problems: [ConnectionProblem]) -> String {
         if problems.count == 1, let p = problems.first {
-            return p.needsSignIn ? "\(p.name) needs you to sign in again" : "\(p.name) needs attention"
+            return p.needsSignIn ? "\(p.name) needs a new sign-in" : "\(p.name) needs attention"
         }
-        return problems.allSatisfy(\.needsSignIn) ? "\(problems.count) connections need you to sign in again"
+        return problems.allSatisfy(\.needsSignIn) ? "\(problems.count) connections need a new sign-in"
                                                   : "\(problems.count) connections need attention"
     }
 }
