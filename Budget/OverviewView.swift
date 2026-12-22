@@ -1,4 +1,3 @@
-import Charts
 import CoreData
 import SwiftUI
 
@@ -9,6 +8,13 @@ struct OverviewView: View {
     @FetchRequest private var monthTxns: FetchedResults<Txn>
     @FetchRequest private var connections: FetchedResults<BankConnection>
     @State private var upcoming: [Analytics.Recurring] = []
+    @State private var netWorth: [Analytics.NetWorthPoint] = []
+    @State private var investments: [Analytics.InvestmentAccount] = []
+    @State private var flows: [Analytics.MonthFlow] = []
+    @State private var pace: (this: [Analytics.PacePoint], last: [Analytics.PacePoint]) = ([], [])
+    /// Bumped when data changes, to recompute the charts.
+    @State private var version = 0
+    @State private var wide = false
     @State private var showSettings = UserDefaults.standard.string(forKey: "selectedTab") == "settings"
 
     init(household: Household) {
@@ -28,18 +34,40 @@ struct OverviewView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                problemsSection
-                monthSection
-                overBudgetSection
-                upcomingSection
-                netWorthSection
+            ScrollView {
+                VStack(spacing: 16) {
+                    problemsCard
+                    if wide {
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(spacing: 16) { spendingCards }
+                            VStack(spacing: 16) { moneyCards }
+                        }
+                    } else {
+                        monthCard
+                        paceCard
+                        investmentsCard
+                        netWorthCard
+                        cashFlowCard
+                        topCategoriesCard
+                        budgetWatchCard
+                        upcomingCard
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
             }
+            .defaultScrollAnchor(Self.demoAnchor)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .onGeometryChange(for: Bool.self) { $0.size.width >= 700 } action: { wide = $0 }
             .navigationTitle(household.name ?? "Budget")
             .refreshable { await sync.syncAll(force: true) }
-            .task(id: sync.lastRun) {
-                upcoming = Analytics.recurring(household, ctx: ctx)
-                    .filter { !$0.isIncome && $0.nextDate < Date().addingTimeInterval(14 * 86400) }
+            .onReceive(NotificationCenter.default.publisher(for: .NSManagedObjectContextObjectsDidChange, object: ctx)) { _ in
+                version += 1
+            }
+            .task(id: "\(version) \(sync.lastRun?.timeIntervalSince1970 ?? 0)") {
+                // Changes arrive in bursts during a sync; wait for a pause.
+                if version > 0 { try? await Task.sleep(for: .milliseconds(400)) }
+                if !Task.isCancelled { reload() }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -56,12 +84,61 @@ struct OverviewView: View {
         }
     }
 
-    // MARK: Sections
+    private func reload() {
+        upcoming = Analytics.recurring(household, ctx: ctx)
+            .filter { !$0.isIncome && $0.nextDate < Date().addingTimeInterval(14 * 86400) }
+        netWorth = Analytics.netWorthSeries(household)
+        investments = Analytics.investments(household)
+        flows = Analytics.cashFlow(household, ctx: ctx)
+        pace = Analytics.spendingPace(household, ctx: ctx)
+    }
 
-    @ViewBuilder private var problemsSection: some View {
+    /// Screenshots pass -overviewAnchor to capture the lower half of the page.
+    private static var demoAnchor: UnitPoint? {
+        #if DEBUG
+        if let y = UserDefaults.standard.string(forKey: "overviewAnchor").flatMap(Double.init) {
+            return UnitPoint(x: 0.5, y: y)
+        }
+        #endif
+        return nil
+    }
+
+    // MARK: Cards
+
+    @ViewBuilder private var spendingCards: some View {
+        monthCard
+        paceCard
+        topCategoriesCard
+        budgetWatchCard
+    }
+
+    @ViewBuilder private var moneyCards: some View {
+        investmentsCard
+        netWorthCard
+        cashFlowCard
+        upcomingCard
+    }
+
+    @ViewBuilder private var investmentsCard: some View {
+        if !investments.isEmpty { InvestmentsCard(items: investments) }
+    }
+
+    private var netWorthCard: some View { NetWorthCard(points: netWorth) }
+
+    @ViewBuilder private var cashFlowCard: some View {
+        if !flows.isEmpty { CashFlowCard(flows: flows) }
+    }
+
+    @ViewBuilder private var paceCard: some View {
+        if !pace.this.isEmpty || !pace.last.isEmpty {
+            SpendingPaceCard(this: pace.this, last: pace.last, budget: summary.budget)
+        }
+    }
+
+    @ViewBuilder private var problemsCard: some View {
         let broken = connections.filter { $0.status == "reconnect" || $0.status == "error" }
-        if !broken.isEmpty || sync.lastMessage != nil || (connections.isEmpty && sync.canSync == false) {
-            Section {
+        if !broken.isEmpty || (connections.isEmpty && !sync.canSync) {
+            Card {
                 if connections.isEmpty {
                     Label("No accounts linked yet. Tap the gear to add your Plaid key, then Accounts → + to link.",
                           systemImage: "info.circle")
@@ -72,6 +149,7 @@ struct OverviewView: View {
                         .foregroundStyle(.orange)
                 }
             }
+            .font(.subheadline)
         }
     }
 
@@ -87,44 +165,55 @@ struct OverviewView: View {
         return (spent, income, budget, unc)
     }
 
-    @ViewBuilder private var monthSection: some View {
+    private var monthCard: some View {
         let s = summary
-        Section(Date().formatted(.dateTime.month(.wide).year())) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(Money.format(s.spent, cents: false)).font(.largeTitle.bold()).monospacedDigit()
-                    Text("spent").foregroundStyle(.secondary)
-                    Spacer()
-                    if s.budget > 0 {
-                        Text("of \(Money.format(s.budget, cents: false))").foregroundStyle(.secondary)
-                    }
-                }
-                if s.budget > 0 {
-                    let dayFraction = dayOfMonthFraction()
-                    ProgressView(value: min(s.spent / s.budget, 1))
-                        .tint(s.spent / s.budget > dayFraction + 0.1 ? .orange : .green)
-                    Text(paceText(spent: s.spent, budget: s.budget, fraction: dayFraction))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Label(Money.format(s.income, cents: false), systemImage: "arrow.down.circle")
-                        .foregroundStyle(.green)
-                    Text("income").foregroundStyle(.secondary)
-                    Spacer()
-                    Text("Net \(Money.format(s.income - s.spent, cents: false))")
-                        .foregroundStyle(s.income - s.spent >= 0 ? .green : .red)
-                }
-                .font(.subheadline)
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(Date().formatted(.dateTime.month(.wide).year()))
+                .font(.subheadline.weight(.semibold)).opacity(0.85)
+            HStack(alignment: .firstTextBaseline) {
+                Text(Money.format(s.spent, cents: false)).font(.system(size: 44, weight: .bold))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text("spent").opacity(0.85)
+                Spacer()
+                if s.budget > 0 { Text("of \(Money.format(s.budget, cents: false))").opacity(0.85) }
             }
-            .padding(.vertical, 4)
+            if s.budget > 0 {
+                let day = dayOfMonthFraction()
+                HeroBar(fraction: s.spent / s.budget, marker: day, ahead: s.spent / s.budget > day + 0.1)
+                Text(paceText(spent: s.spent, budget: s.budget, fraction: day)).font(.footnote).opacity(0.85)
+            }
+            HStack(spacing: 10) {
+                heroStat("Income", s.income)
+                heroStat("Net", s.income - s.spent)
+            }
             if s.uncategorized > 0 {
                 NavigationLink {
                     TransactionsView(household: household, initialFilter: .uncategorized, month: Analytics.monthStart(Date()))
                 } label: {
-                    Label("\(s.uncategorized) uncategorized this month", systemImage: "questionmark.circle")
+                    HStack {
+                        Label("\(s.uncategorized) uncategorized", systemImage: "questionmark.circle")
+                        Spacer()
+                        Image(systemName: "chevron.right").imageScale(.small)
+                    }
+                    .font(.subheadline)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
+        .foregroundStyle(.white)
+        .padding(20)
+        .background(Theme.hero, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+
+    private func heroStat(_ title: String, _ value: Double) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).opacity(0.85)
+            Text(Money.format(value, cents: false)).font(.headline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func dayOfMonthFraction() -> Double {
@@ -143,67 +232,133 @@ struct OverviewView: View {
             : "\(Money.format(-diff, cents: false)) under an even pace."
     }
 
-    @ViewBuilder private var overBudgetSection: some View {
-        let spentBy = Dictionary(grouping: monthTxns.filter { $0.category != nil && $0.category?.isIncome == false },
-                                 by: { $0.category!.objectID })
+    /// This month's spending by category.
+    private var spentByCategory: [NSManagedObjectID: Double] {
+        Dictionary(grouping: monthTxns.filter { $0.category != nil && $0.category?.isIncome == false },
+                   by: { $0.category!.objectID })
             .mapValues { $0.reduce(0.0) { $0 - $1.amount } }
-        let rows = categories
-            .filter { !$0.isIncome && !$0.isTransfer && !$0.isAnnual && $0.monthlyBudget > 0 }
-            .compactMap { c -> (BudgetCategory, Double)? in
-                let s = spentBy[c.objectID] ?? 0
-                return s / c.monthlyBudget >= 0.85 ? (c, s) : nil
+    }
+
+    private struct CategorySpend: Identifiable {
+        let category: BudgetCategory
+        let spent: Double
+        var id: NSManagedObjectID { category.objectID }
+        var ratio: Double { spent / category.monthlyBudget }
+    }
+
+    private var categorySpending: [CategorySpend] {
+        let spent = spentByCategory
+        return categories.map { CategorySpend(category: $0, spent: spent[$0.objectID] ?? 0) }
+    }
+
+    private var topCategories: [CategorySpend] {
+        let used = categorySpending.filter { $0.spent >= 0.5 }
+        return Array(used.sorted { $0.spent > $1.spent }.prefix(6))
+    }
+
+    private var nearBudget: [CategorySpend] {
+        let monthly = categorySpending.filter { row in
+            let c = row.category
+            return !c.isIncome && !c.isTransfer && !c.isAnnual && c.monthlyBudget > 0
+        }
+        return monthly.filter { $0.ratio >= 0.85 }.sorted { $0.ratio > $1.ratio }
+    }
+
+    @ViewBuilder private var topCategoriesCard: some View {
+        let rows = topCategories
+        if let largest = rows.first?.spent {
+            Card(title: "Where it went this month") {
+                ForEach(rows) { row in
+                    let c = row.category, amount = row.spent
+                    NavigationLink {
+                        TransactionsView(household: household, initialFilter: .category(c.objectID),
+                                         month: Analytics.monthStart(Date()))
+                    } label: {
+                        categoryRow(c, value: amount / largest, tint: Theme.accent) {
+                            Text(Money.format(amount, cents: false))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .sorted { $0.1 / $0.0.monthlyBudget > $1.1 / $1.0.monthlyBudget }
+        }
+    }
+
+    @ViewBuilder private var budgetWatchCard: some View {
+        let rows = nearBudget
         if !rows.isEmpty {
-            Section("Close to or over budget") {
-                ForEach(rows, id: \.0.objectID) { row in
-                    let c = row.0, s = row.1
-                    HStack {
-                        Text(c.displayName)
-                        Spacer()
-                        Text("\(Money.format(s, cents: false)) / \(Money.format(c.monthlyBudget, cents: false))")
-                            .monospacedDigit()
-                            .foregroundStyle(s > c.monthlyBudget ? .red : .orange)
+            Card(title: "Close to or over budget") {
+                ForEach(rows) { row in
+                    let c = row.category, amount = row.spent
+                    let left = c.monthlyBudget - amount
+                    categoryRow(c, value: amount / c.monthlyBudget, tint: left < 0 ? .red : .orange) {
+                        Text(left < 0 ? "\(Money.format(-left, cents: false)) over"
+                                      : "\(Money.format(left, cents: false)) left")
+                            .foregroundStyle(left < 0 ? Color.red : Color.secondary)
                     }
                 }
             }
         }
     }
 
-    @ViewBuilder private var upcomingSection: some View {
-        let soon = upcoming
-        if !soon.isEmpty {
-            Section("Bills in the next 2 weeks") {
-                ForEach(soon.prefix(8)) { r in
+    private func categoryRow(_ c: BudgetCategory, value: Double, tint: Color,
+                             @ViewBuilder trailing: () -> some View) -> some View {
+        HStack(spacing: 12) {
+            EmojiBadge(emoji: c.emoji)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(c.name ?? "").lineLimit(1)
+                    Spacer()
+                    trailing().monospacedDigit()
+                }
+                .font(.subheadline)
+                ProgressView(value: min(max(value, 0), 1)).progressViewStyle(.budgetBar).tint(tint)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var upcomingCard: some View {
+        if !upcoming.isEmpty {
+            Card(title: "Bills in the next 2 weeks") {
+                ForEach(upcoming.prefix(8)) { r in
                     HStack {
                         VStack(alignment: .leading) {
-                            Text(r.name)
+                            Text(r.name).lineLimit(1)
                             Text(r.nextDate.formatted(.dateTime.weekday(.abbreviated).month().day()))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text(Money.format(r.amount)).monospacedDigit()
                     }
+                    .font(.subheadline)
                 }
             }
         }
     }
+}
 
-    @ViewBuilder private var netWorthSection: some View {
-        let points = Analytics.netWorthSeries(household)
-        if let last = points.last {
-            Section("Net worth") {
-                VStack(alignment: .leading) {
-                    Text(Money.format(last.net, cents: false)).font(.title2.bold()).monospacedDigit()
-                    if points.count > 1 {
-                        Chart(points) {
-                            LineMark(x: .value("Day", $0.day), y: .value("Net worth", $0.net))
-                        }
-                        .chartYScale(domain: .automatic(includesZero: false))
-                        .frame(height: 120)
-                    }
-                }
+/// Spending against the budget, with a tick where an even pace would be today.
+private struct HeroBar: View {
+    let fraction: Double
+    let marker: Double
+    let ahead: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.22)).frame(height: 10)
+                Capsule().fill(ahead ? Theme.highlight : .white)
+                    .frame(width: fraction <= 0 ? 0 : max(10, geo.size.width * min(fraction, 1)), height: 10)
+                RoundedRectangle(cornerRadius: 1).fill(.white)
+                    .frame(width: 2, height: 18)
+                    .offset(x: geo.size.width * min(marker, 1) - 1)
             }
+            .frame(maxHeight: .infinity)
         }
+        .frame(height: 18)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Budget used")
+        .accessibilityValue(fraction.formatted(.percent.precision(.fractionLength(0))))
     }
 }

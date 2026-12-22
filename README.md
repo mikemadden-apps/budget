@@ -13,6 +13,8 @@ runs the iPad app via TestFlight):
 - **Auto-categorizing**: your rules, then what you (or Monarch) called that
   merchant before, then Plaid's category
 - **Recurring** bills, subscriptions and income, detected automatically
+- **Overview charts**: investments (total, trend and each account),
+  spending pace against last month, income and spending by month, top categories
 - **Net worth** with a daily balance history and manual accounts (house)
 - **Monarch import** of your full categorized history (CSV export)
 - **Shared household** with another iCloud user, synced by CloudKit; no server

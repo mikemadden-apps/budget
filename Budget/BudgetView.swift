@@ -94,7 +94,7 @@ struct BudgetMonthList: View {
                 if plannedIncome > 0 || budgeted > 0 {
                     LabeledContent("Left to budget") {
                         Text(Money.format(plannedIncome - budgeted, cents: false)).monospacedDigit()
-                            .foregroundStyle(plannedIncome - budgeted >= 0 ? .green : .red)
+                            .foregroundStyle(plannedIncome - budgeted >= 0 ? Theme.accent : .red)
                     }
                 }
             }
@@ -129,8 +129,8 @@ struct BudgetMonthList: View {
                 Text("\(Money.format(actual, cents: false)) of \(Money.format(planned, cents: false))").monospacedDigit()
             }
             if planned > 0 {
-                ProgressView(value: min(max(actual / planned, 0), 1))
-                    .tint(isIncome ? .green : (actual > planned ? .red : .blue))
+                ProgressView(value: min(max(actual / planned, 0), 1)).progressViewStyle(.budgetBar)
+                    .tint(isIncome ? Theme.accent : (actual > planned ? .red : Theme.accent))
             }
         }
     }
@@ -159,13 +159,13 @@ struct CategoryBudgetRow: View {
             }
             if category.isAnnual, category.monthlyBudget > 0 {
                 let annual = category.monthlyBudget * 12
-                ProgressView(value: min(max(ytd / annual, 0), 1)).tint(ytd > annual ? .red : .purple)
+                ProgressView(value: min(max(ytd / annual, 0), 1)).progressViewStyle(.budgetBar).tint(ytd > annual ? .red : .purple)
                 Text("\(Money.format(ytd, cents: false)) of \(Money.format(annual, cents: false)) this year")
                     .font(.caption).foregroundStyle(.secondary)
             } else if category.monthlyBudget > 0 {
                 let ratio = spent / category.monthlyBudget
-                ProgressView(value: min(max(ratio, 0), 1))
-                    .tint(category.isIncome ? .green : ratio > 1 ? .red : ratio > 0.85 ? .orange : .blue)
+                ProgressView(value: min(max(ratio, 0), 1)).progressViewStyle(.budgetBar)
+                    .tint(category.isIncome ? Theme.accent : ratio > 1 ? .red : ratio > 0.85 ? .orange : Theme.accent)
                 if !category.isIncome {
                     let left = category.monthlyBudget - spent
                     Text(left >= 0 ? "\(Money.format(left, cents: false)) left" : "\(Money.format(-left, cents: false)) over")

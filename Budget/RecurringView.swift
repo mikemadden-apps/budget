@@ -57,7 +57,7 @@ struct RecurringView: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(Money.format(r.amount)).monospacedDigit()
-                    .foregroundStyle(r.isIncome ? .green : .primary)
+                    .foregroundStyle(r.isIncome ? Theme.accent : .primary)
                 Text("Next \(r.nextDate.formatted(.dateTime.month(.abbreviated).day()))")
                     .font(.caption).foregroundStyle(r.nextDate < Date() ? .orange : .secondary)
             }

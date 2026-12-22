@@ -122,4 +122,22 @@ do {
     expect(AIPolicy.shouldAsk(.init(at: recent, claude: false), claudeAvailable: true, now: now), "phone unsure, Claude now available: ask")
     expect(AIPolicy.shouldAsk(.init(at: old, claude: true), claudeAvailable: true, now: now), "a month later: ask")
 }
+
+print("-- Investment totals")
+do {
+    func day(_ n: Int) -> Date { Date(timeIntervalSince1970: Double(n) * 86_400) }
+    func p(_ n: Int, _ v: Double) -> BalancePoint { BalancePoint(day: day(n), value: v) }
+    let a = [p(1, 100), p(3, 110), p(10, 130)], late = [p(5, 1_000), p(10, 1_050)]
+    expect(BalanceHistory.total([a]) == a, "one account is unchanged")
+    let both = BalanceHistory.total([a, late])
+    expect(both == [p(1, 1_100), p(3, 1_110), p(5, 1_110), p(10, 1_180)], "adds up, carrying balances between days")
+    expect(BalanceHistory.change(both) == 80, "linking an account later isn't a gain")
+    expect(BalanceHistory.total([a], from: day(5)) == [p(5, 110), p(10, 130)], "a range starts at the balance carried into it")
+    expect(BalanceHistory.total([a], from: day(3)) == [p(3, 110), p(10, 130)], "a range starting on a recorded day")
+    expect(BalanceHistory.total([a], from: day(0)) == a, "a range longer than the history")
+    expect(BalanceHistory.total([a.reversed()]) == a, "order doesn't matter")
+    expect(BalanceHistory.total([]).isEmpty && BalanceHistory.total([[]]).isEmpty, "no data")
+    expect(BalanceHistory.hasLateStart([a, late]), "notices the later account")
+    expect(!BalanceHistory.hasLateStart([a, late], from: day(6)), "but not when the range starts after it")
+}
 exit(failures == 0 ? 0 : 1)

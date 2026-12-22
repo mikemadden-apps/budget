@@ -33,9 +33,12 @@ enum DemoData {
         let card = account("Sapphire Preferred", .credit, -2_315.40, "Chase", mask: "7178")
         let amex = account("Blue Cash Everyday", .credit, -612.08, "American Express", mask: "1002")
         let vanguard = account("Brokerage", .investment, 412_300, "Vanguard", mask: "2995")
+        let retirement = account("401(k)", .investment, 286_500, "Fidelity", mask: "3310")
+        let roth = account("Roth IRA", .investment, 94_200, "Vanguard", mask: "6127")
+        let college = account("529 Plan", .investment, 61_800, "State 529", mask: "8804")
         let house = account("House", .property, 1_150_000, "", mask: nil)
         let mortgage = account("Mortgage", .loan, -742_118, "Cenlar", mask: "5643")
-        vanguard.source = "simplefin"
+        for a in [vanguard, retirement, roth, college] { a.source = "simplefin" }
         mortgage.source = "simplefin"
 
         var seed: UInt64 = 42
@@ -100,15 +103,20 @@ enum DemoData {
         txn(Date().addingTimeInterval(-86400), "SQ *UNKNOWN VENDOR 4821", -42.10, "Uncategorized", card)
 
         // Balance history for the net worth chart.
-        for a in [checking, card, amex, vanguard, house, mortgage] {
+        for a in [checking, card, amex, vanguard, retirement, roth, college, house, mortgage] {
             var day = start
             var i = 0.0
             while day <= Date() {
                 let s = BalanceSnapshot(context: ctx)
                 s.id = UUID()
                 s.day = cal.startOfDay(for: day)
-                let drift = a.accountKind == .investment ? (i * 900 + sin(i) * 6000) : a.accountKind == .loan ? i * 650 : 0
-                s.balance = a.balance - (a.accountKind == .investment ? (30 * 900) : a.accountKind == .loan ? (30 * 650) : 0) + drift
+                // Investments climb about 8% with some wobble; the mortgage shrinks.
+                let p = i / 33
+                switch a.accountKind {
+                case .investment: s.balance = a.balance * (0.92 + 0.08 * p + sin(i * 0.8) * 0.012 * (1 - p))
+                case .loan: s.balance = a.balance - (33 - i) * 650
+                default: s.balance = a.balance
+                }
                 s.account = a
                 day = cal.date(byAdding: .day, value: 7, to: day)!
                 i += 1

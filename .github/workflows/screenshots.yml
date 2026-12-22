@@ -29,7 +29,7 @@ jobs:
           set -o pipefail
           xcodebuild -project Budget.xcodeproj -scheme Budget -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath dd \
-            CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=com.example.budget build | tail -3
+            CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=com.example.budget build | grep -E "error:|BUILD"
 
       - name: Take screenshots
         run: |
@@ -47,6 +47,17 @@ jobs:
               sleep 7
               xcrun simctl io "$dev" screenshot "shots/${prefix}-${screen}.png"
             done
+            # The rest of the Overview page, and dark mode.
+            for y in 0.35 0.7 1; do
+              xcrun simctl terminate "$dev" com.example.budget 2>/dev/null || true
+              xcrun simctl launch "$dev" com.example.budget -seedDemo YES -selectedTab overview -overviewAnchor "$y"
+              sleep 7
+              xcrun simctl io "$dev" screenshot "shots/${prefix}-overview-${y}.png"
+            done
+            xcrun simctl ui "$dev" appearance dark
+            sleep 3
+            xcrun simctl io "$dev" screenshot "shots/${prefix}-overview-dark.png"
+            xcrun simctl ui "$dev" appearance light
             xcrun simctl shutdown "$dev" || true
           }
           IPHONE=$(xcrun simctl list devices available | grep -E "iPhone 1[6-9] \(" | grep -v Plus | head -1 | grep -oE '[0-9A-F-]{36}')

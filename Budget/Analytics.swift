@@ -264,3 +264,93 @@ enum Money {
         (cents ? formatter : whole).string(from: NSNumber(value: v)) ?? "$\(v)"
     }
 }
+
+extension Money {
+    /// Short form for chart axes: "$412K", "$1.15M". `step` is the gap between
+    /// labels, so closely spaced ones get enough decimals to differ.
+    static func compact(_ v: Double, step: Double = 0) -> String {
+        let a = abs(v)
+        let (unit, letter): (Double, String) = a >= 1_000_000 ? (1_000_000, "M") : a >= 10_000 ? (1_000, "K") : (1, "")
+        guard unit > 1 else { return format(v, cents: false) }
+        var decimals = unit == 1_000_000 ? 1 : 0
+        if step > 0 { decimals = max(decimals, min(3, Int((-log10(step / unit)).rounded(.up)))) }
+        return (v < 0 ? "-$" : "$") + String(format: "%.\(decimals)f", a / unit) + letter
+    }
+}
+
+// MARK: Overview charts
+
+extension Analytics {
+    struct InvestmentAccount: Identifiable {
+        let account: Account
+        /// Ends today at the account's current balance.
+        let history: [BalancePoint]
+        var id: NSManagedObjectID { account.objectID }
+    }
+
+    /// Investment accounts that count toward net worth, largest first.
+    static func investments(_ h: Household) -> [InvestmentAccount] {
+        let today = calendar.startOfDay(for: Date())
+        return (h.accounts ?? [])
+            .filter { $0.accountKind == .investment && $0.includeInNetWorth && !$0.hidden && $0.source != "monarch" }
+            .map { a in
+                var points = (a.snapshots ?? []).compactMap { s in s.day.map { BalancePoint(day: $0, value: s.balance) } }
+                points.removeAll { $0.day >= today }
+                points.append(BalancePoint(day: today, value: a.balance))
+                return InvestmentAccount(account: a, history: points.sorted { $0.day < $1.day })
+            }
+            .sorted { $0.account.balance > $1.account.balance }
+    }
+
+    struct MonthFlow: Identifiable {
+        let month: Date
+        var income = 0.0
+        var spent = 0.0
+        var id: Date { month }
+        var net: Double { income - spent }
+        var label: String { month.formatted(.dateTime.month(.abbreviated)) }
+    }
+
+    /// Income and spending for this month and the ones before it, leaving out
+    /// months from before there was any data.
+    static func cashFlow(_ h: Household, months: Int = 6, ctx: NSManagedObjectContext) -> [MonthFlow] {
+        let this = monthStart(Date())
+        let start = addMonths(1 - months, to: this)
+        var flows = (0..<months).map { MonthFlow(month: addMonths($0, to: start)) }
+        for t in fetch(h, from: start, to: addMonths(1, to: this), ctx: ctx) {
+            guard let d = t.date,
+                  let i = calendar.dateComponents([.month], from: start, to: monthStart(d)).month,
+                  flows.indices.contains(i) else { continue }
+            if t.category?.isIncome == true { flows[i].income += t.amount } else { flows[i].spent -= t.amount }
+        }
+        return Array(flows.drop { $0.income == 0 && $0.spent == 0 })
+    }
+
+    struct PacePoint: Identifiable {
+        let series: String
+        let day: Int
+        let total: Double
+        var id: String { "\(series)\(day)" }
+    }
+
+    /// Running total of spending by day of the month: this month through
+    /// today, and all of last month.
+    static func spendingPace(_ h: Household, ctx: NSManagedObjectContext) -> (this: [PacePoint], last: [PacePoint]) {
+        let start = monthStart(Date())
+        func running(_ name: String, _ from: Date, through days: Int) -> [PacePoint] {
+            let txns = fetch(h, from: from, to: addMonths(1, to: from), ctx: ctx).filter { $0.category?.isIncome != true }
+            guard !txns.isEmpty else { return [] }
+            var byDay = Array(repeating: 0.0, count: days + 1)
+            for t in txns {
+                guard let d = t.date else { continue }
+                byDay[min(calendar.component(.day, from: d), days)] -= t.amount
+            }
+            var sum = 0.0
+            return (1...days).map { sum += byDay[$0]; return PacePoint(series: name, day: $0, total: sum) }
+        }
+        let previous = addMonths(-1, to: start)
+        let length = calendar.range(of: .day, in: .month, for: previous)?.count ?? 30
+        return (running("This month", start, through: calendar.component(.day, from: Date())),
+                running("Last month", previous, through: length))
+    }
+}
