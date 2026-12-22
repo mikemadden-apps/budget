@@ -12,6 +12,9 @@ runs the iPad app via TestFlight):
   and **rules** ("always categorize X as Y", rename, hide)
 - **Auto-categorizing**: your rules, then what you (or Monarch) called that
   merchant before, then Plaid's category
+- **Card payments** are filed as transfers, not spending: by the bank's label,
+  or by matching a withdrawal to the same amount arriving on a card. Mark
+  one-time moves like a rollover with "This is a transfer"
 - **Recurring** bills, subscriptions and income, detected automatically
 - **Overview charts**: investments (total, trend and each account),
   spending pace against last month, income and spending by month, top categories
