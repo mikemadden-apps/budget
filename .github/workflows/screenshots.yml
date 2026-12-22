@@ -29,7 +29,7 @@ jobs:
           set -o pipefail
           xcodebuild -project Budget.xcodeproj -scheme Budget -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath dd \
-            CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=com.example.budget build | tail -3
+            CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=com.example.budget build | grep -E "error:|BUILD"
 
       - name: Take screenshots
         run: |
