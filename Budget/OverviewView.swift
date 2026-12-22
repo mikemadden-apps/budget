@@ -15,6 +15,9 @@ struct OverviewView: View {
     /// Bumped when data changes, to recompute the charts.
     @State private var version = 0
     @State private var wide = false
+    /// Screenshots pass -showProblems YES to open the list.
+    @State private var showProblems = UserDefaults.standard.bool(forKey: "showProblems")
+    @State private var settingsNext = false
     @State private var showSettings = UserDefaults.standard.string(forKey: "selectedTab") == "settings"
 
     init(household: Household) {
@@ -77,6 +80,12 @@ struct OverviewView: View {
                     Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
                 }
             }
+            .sheet(isPresented: $showProblems, onDismiss: {
+                // One sheet has to close before the next can open.
+                if settingsNext { settingsNext = false; showSettings = true }
+            }) {
+                ConnectionProblemsSheet(simpleFIN: simpleFINProblems, plaid: plaidProblems) { settingsNext = true }
+            }
             .sheet(isPresented: $showSettings) {
                 SettingsView(household: household)
                     .environment(\.managedObjectContext, ctx)
@@ -135,19 +144,45 @@ struct OverviewView: View {
         }
     }
 
+    private var brokenConnections: [BankConnection] {
+        connections.filter { $0.status == "reconnect" || $0.status == "error" }
+    }
+
+    private var simpleFINProblems: [ConnectionProblem] {
+        brokenConnections.filter { $0.provider == "simplefin" }
+            .flatMap { ConnectionProblem.parseSimpleFIN($0.lastError ?? "Couldn't sync") }
+    }
+
+    private var plaidProblems: [ConnectionProblem] {
+        brokenConnections.filter { $0.provider != "simplefin" }.map { c in
+            let signIn = c.status == "reconnect"
+            return ConnectionProblem(name: c.institution ?? "A bank",
+                                     detail: signIn ? "Sign in again" : c.lastError ?? "Couldn't sync", needsSignIn: signIn)
+        }
+    }
+
     @ViewBuilder private var problemsCard: some View {
-        let broken = connections.filter { $0.status == "reconnect" || $0.status == "error" }
-        if !broken.isEmpty || (connections.isEmpty && !sync.canSync) {
+        let problems = simpleFINProblems + plaidProblems
+        if !problems.isEmpty {
+            Button { showProblems = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(ConnectionProblem.headline(problems)).multilineTextAlignment(.leading)
+                    Spacer()
+                    Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(.secondary)
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else if connections.isEmpty && !sync.canSync {
             Card {
-                if connections.isEmpty {
-                    Label("No accounts linked yet. Tap the gear to add your Plaid key, then Accounts → + to link.",
-                          systemImage: "info.circle")
-                }
-                ForEach(broken) { c in
-                    Label("\(c.institution ?? "A bank") needs attention: \(c.lastError ?? "reconnect in Settings")",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
+                Label("No accounts linked yet. Tap the gear to add your Plaid key, then Accounts → + to link.",
+                      systemImage: "info.circle")
             }
             .font(.subheadline)
         }

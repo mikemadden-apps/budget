@@ -140,4 +140,18 @@ do {
     expect(BalanceHistory.hasLateStart([a, late]), "notices the later account")
     expect(!BalanceHistory.hasLateStart([a, late], from: day(6)), "but not when the range starts after it")
 }
+
+print("-- Connection problems")
+do {
+    let auth = { (n: String) in "Connection to \(n) may need attention. Auth required" }
+    let list = ConnectionProblem.parseSimpleFIN([auth("DC College Savings Plan"), auth("DC College Savings Plan") + " ",
+                                                 auth("New York's 529 College Savings Plan"), "", auth("Cenlar")].joined(separator: "\n"))
+    expect(list.map(\.name) == ["DC College Savings Plan", "New York's 529 College Savings Plan", "Cenlar"], "one entry per institution")
+    expect(list.map(\.count) == [2, 1, 1] && list.allSatisfy(\.needsSignIn), "repeats counted, all need sign-in")
+    expect(ConnectionProblem.headline(list) == "3 connections need a new sign-in", "headline for several")
+    expect(ConnectionProblem.headline([list[2]]) == "Cenlar needs a new sign-in", "headline for one")
+    let other = ConnectionProblem.parseSimpleFIN("SimpleFIN error 500: oops")
+    expect(other == [.init(name: "SimpleFIN", detail: "SimpleFIN error 500: oops", needsSignIn: false)], "other errors kept whole")
+    expect(ConnectionProblem.headline(list + other) == "4 connections need attention", "mixed headline")
+}
 exit(failures == 0 ? 0 : 1)
