@@ -87,6 +87,7 @@ final class SyncEngine: ObservableObject {
             if let h = Persistence.shared.currentHousehold(in: ctx) {
                 Duplicates.remove(household: h, ctx: ctx)
                 MonarchImporter.reconcile(household: h, ctx: ctx)
+                ReplacedCards.removeCopies(household: h, ctx: ctx)
                 InvestmentAccounts.fixOldImport(household: h)
                 AICategorizer.forgetOldGuesses(household: h, ctx: ctx)
                 Categorizer.fileCardPayments(household: h, ctx: ctx)

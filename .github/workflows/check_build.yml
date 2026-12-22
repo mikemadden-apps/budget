@@ -22,7 +22,7 @@ jobs:
 
       - name: Run checks
         run: |
-          swiftc Budget/Model.swift Budget/Duplicates.swift Budget/SimpleFINClient.swift Budget/AIPolicy.swift Budget/BalanceHistory.swift Budget/ConnectionProblem.swift Budget/CardPayments.swift Budget/InvestmentAccounts.swift Checks/main.swift -o /tmp/check
+          swiftc Budget/Model.swift Budget/Duplicates.swift Budget/SimpleFINClient.swift Budget/AIPolicy.swift Budget/BalanceHistory.swift Budget/ConnectionProblem.swift Budget/CardPayments.swift Budget/InvestmentAccounts.swift Budget/ReplacedCards.swift Checks/main.swift -o /tmp/check
           /tmp/check
 
       - name: Generate Xcode project
