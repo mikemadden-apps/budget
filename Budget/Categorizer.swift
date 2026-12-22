@@ -3,7 +3,7 @@ import Foundation
 
 /// Picks a category for each new transaction, in this order:
 /// 1. your rules, 2. what that merchant was categorized as before (including
-/// your Monarch history), 3. Plaid's own category, 4. Uncategorized.
+/// your Monarch history), except card payments the bank labels as such, 3. Plaid's own category, 4. Uncategorized.
 struct Categorizer {
     struct Default {
         let name: String
@@ -197,7 +197,8 @@ struct Categorizer {
 
         // Learn merchant → category from transactions a person (or Monarch) categorized.
         let req = NSFetchRequest<Txn>(entityName: "Txn")
-        req.predicate = NSPredicate(format: "household == %@ AND categoryLocked == YES AND category != nil", household)
+        req.predicate = NSPredicate(format: "household == %@ AND categoryLocked == YES AND category != nil AND NOT (hidden == YES AND category.isTransfer == YES)",
+                                    household)
         req.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
         req.fetchLimit = 20000
         var counts: [String: [NSManagedObjectID: (Int, BudgetCategory)]] = [:]
@@ -290,6 +291,11 @@ struct Categorizer {
     func categorize(_ t: Txn) {
         if t.merchantKey == nil { t.merchantKey = Self.merchantKey(t.merchant ?? t.originalDescription) }
         if applyRules(to: t) || t.categoryLocked { return }
+        // A card payment isn't spending, whatever the merchant was filed as before.
+        if CardPayments.bankSaysPayment(t), let c = category(named: "Credit Card Payment"), c.isTransfer {
+            t.category = c
+            return
+        }
         if let key = t.merchantKey, let c = learned[key] {
             t.category = c
             return

@@ -87,6 +87,8 @@ final class SyncEngine: ObservableObject {
             if let h = Persistence.shared.currentHousehold(in: ctx) {
                 Duplicates.remove(household: h, ctx: ctx)
                 MonarchImporter.reconcile(household: h, ctx: ctx)
+                let rules = (h.rules ?? []).filter { $0.category != nil }
+                CardPayments.file(household: h, ctx: ctx) { t in rules.contains { Categorizer.ruleMatches($0, t) } }
                 Self.snapshotBalances(household: h, ctx: ctx)
             }
             Self.save(ctx)

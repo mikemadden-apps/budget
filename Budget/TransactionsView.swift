@@ -123,8 +123,10 @@ struct TransactionList: View {
                     HStack {
                         Text(Self.dayLabel(day.0))
                         Spacer()
-                        Text(Money.format(day.1.filter { !$0.hidden }.reduce(0.0) { $0 + $1.amount }))
-                            .monospacedDigit()
+                        let counted = day.1.filter(\.countsInTotals)
+                        if !counted.isEmpty {
+                            Text(Money.format(counted.reduce(0.0) { $0 + $1.amount })).monospacedDigit()
+                        }
                     }
                 }
             }
@@ -198,7 +200,7 @@ struct TxnRow: View {
                     .monospacedDigit()
                     .foregroundStyle(txn.amount > 0 ? Theme.accent : .primary)
                 if txn.pending { Text("Pending").font(.caption2).foregroundStyle(.orange) }
-                if txn.hidden { Text("Hidden").font(.caption2).foregroundStyle(.secondary) }
+                if txn.hidden && !txn.isOneOffTransfer { Text("Hidden").font(.caption2).foregroundStyle(.secondary) }
             }
         }
         .opacity(txn.hidden ? 0.5 : 1)
@@ -239,6 +241,7 @@ struct TxnDetailView: View {
                     get: { txn.category?.objectID },
                     set: { id in
                         categoryBeforeEdit = txn.category
+                        if txn.isOneOffTransfer { txn.hidden = false }
                         txn.category = id.flatMap { try? ctx.existingObject(with: $0) as? BudgetCategory }
                         txn.categoryLocked = true
                         Persistence.shared.save()
@@ -248,10 +251,30 @@ struct TxnDetailView: View {
                         Text(c.displayName).tag(Optional(c.objectID))
                     }
                 }
-                Toggle("Hide from budgets and reports", isOn: Binding(get: { txn.hidden }, set: {
-                    txn.hidden = $0
-                    Persistence.shared.save()
-                }))
+                if !txn.isOneOffTransfer {
+                    Toggle("Hide from budgets and reports", isOn: Binding(get: { txn.hidden }, set: {
+                        txn.hidden = $0
+                        Persistence.shared.save()
+                    }))
+                }
+            }
+            if txn.isOneOffTransfer {
+                Section {
+                    Button("Not a transfer") { undoTransfer() }
+                } footer: {
+                    Text("Marked as a transfer: left out of spending, income and budgets.")
+                }
+            } else if txn.category?.isTransfer != true {
+                Section {
+                    Button {
+                        txn.markOneOffTransfer()
+                        Persistence.shared.save()
+                    } label: {
+                        Label("This is a transfer", systemImage: "arrow.left.arrow.right")
+                    }
+                } footer: {
+                    Text("For money moved between your own accounts, like a rollover. Leaves out just this transaction; others from the same merchant aren't affected. If the money also came in to an account here, mark that one too.")
+                }
             }
             Section("Notes") {
                 TextField("Notes", text: Binding(get: { txn.notes ?? "" }, set: { txn.notes = $0.isEmpty ? nil : $0 }),
@@ -276,6 +299,15 @@ struct TxnDetailView: View {
         } message: {
             Text("Applies to future transactions and to past ones you haven't categorized yourself.")
         }
+    }
+
+    private func undoTransfer() {
+        guard let h = txn.household else { return }
+        txn.hidden = false
+        txn.categoryLocked = false
+        txn.category = nil
+        Categorizer(household: h, ctx: ctx).categorize(txn)
+        Persistence.shared.save()
     }
 
     private var sourceLabel: String {

@@ -154,4 +154,62 @@ do {
     expect(other == [.init(name: "SimpleFIN", detail: "SimpleFIN error 500: oops", needsSignIn: false)], "other errors kept whole")
     expect(ConnectionProblem.headline(list + other) == "4 connections need attention", "mixed headline")
 }
+
+print("-- Card payments")
+do {
+    let container = NSPersistentContainer(name: "Pay", managedObjectModel: ManagedModel.shared)
+    let desc = NSPersistentStoreDescription()
+    desc.type = NSInMemoryStoreType
+    container.persistentStoreDescriptions = [desc]
+    container.loadPersistentStores { _, e in if let e { fatalError("\(e)") } }
+    let ctx = container.viewContext
+    let h = Household(context: ctx)
+    func cat(_ name: String, transfer: Bool = false) -> BudgetCategory {
+        let c = BudgetCategory(context: ctx)
+        c.name = name; c.isTransfer = transfer; c.household = h
+        return c
+    }
+    let pay = cat("Credit Card Payment", transfer: true), move = cat("Transfer", transfer: true), shop = cat("Shopping")
+    func account(_ kind: AccountKind) -> Account {
+        let a = Account(context: ctx)
+        a.id = UUID(); a.kind = kind.rawValue; a.household = h
+        return a
+    }
+    let bank = account(.cash), card = account(.credit)
+    func txn(_ day: Int, _ amount: Double, _ a: Account, _ merchant: String, _ c: BudgetCategory? = nil,
+             locked: Bool = false, plaid: String? = nil) -> Txn {
+        let t = Txn(context: ctx)
+        t.id = UUID(); t.date = Date(timeIntervalSince1970: 1_790_000_000 + Double(day) * 86_400)
+        t.amount = amount; t.account = a; t.merchant = merchant; t.category = c
+        t.categoryLocked = locked; t.plaidCategory = plaid; t.household = h
+        return t
+    }
+    let out1 = txn(0, -1200.10, bank, "American Express ACH"), in1 = txn(3, 1200.10, card, "ONLINE PAYMENT - THANK YOU")
+    let early = txn(12, -80, bank, "Chase Credit Crd Autopay", shop), earlyIn = txn(10, 80, card, "CHASE", shop)
+    let zelle = txn(20, -50, bank, "Zelle payment to Jane", shop), refund = txn(21, 50, card, "Target", shop)
+    let late = txn(30, -300, bank, "AMEX"), lateIn = txn(45, 300, card, "Payment")
+    let kept = txn(60, -90, bank, "Store card", shop, locked: true), keptIn = txn(61, 90, card, "Payment thank you")
+    let ruled = txn(70, -70, bank, "RULED"), ruledIn = txn(70, 70, card, "Payment")
+    let labeled = txn(80, -400, bank, "Capital One", shop, plaid: "LOAN_PAYMENTS|" + CardPayments.bankLabel)
+    let two = [txn(90, -25, bank, "AMEX"), txn(91, -25, bank, "Lunch", shop)], one = txn(90, 25, card, "Payment")
+    try! ctx.save()
+    let n = CardPayments.file(household: h, ctx: ctx) { $0.merchant == "RULED" }
+
+    expect(out1.category == pay && in1.category == pay, "matches a payment to the card it reached")
+    expect(early.category == pay && earlyIn.category == pay, "even when the card posts first, over a guess")
+    expect(zelle.category == shop && refund.category == shop, "a refund for the same amount isn't a payment")
+    expect(late.category == nil && lateIn.category == nil, "two weeks apart isn't a match")
+    expect(kept.category == shop && keptIn.category == nil, "a category picked by hand is kept, and so is its other side")
+    expect(ruled.category == nil && ruledIn.category == nil, "rules win")
+    expect(labeled.category == pay, "the bank's own label is enough")
+    expect(two[0].category == pay && one.category == pay && two[1].category == shop, "one withdrawal per card payment")
+    expect(n == 7, "changed 7 (got \(n))")
+    expect(CardPayments.file(household: h, ctx: ctx) { $0.merchant == "RULED" } == 0, "running again changes nothing")
+
+    let rollover = txn(100, -40_000, bank, "Check 1234")
+    expect(rollover.countsInTotals, "counts before")
+    rollover.markOneOffTransfer()
+    expect(rollover.isOneOffTransfer && rollover.category == move && !rollover.countsInTotals, "one-time transfer left out")
+    expect(!out1.countsInTotals && zelle.countsInTotals, "day totals skip payments, keep spending")
+}
 exit(failures == 0 ? 0 : 1)
