@@ -182,7 +182,7 @@ struct TxnRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(txn.category?.emoji ?? "❓").font(.title3)
+            EmojiBadge(emoji: txn.category?.emoji)
             VStack(alignment: .leading, spacing: 2) {
                 Text(txn.displayMerchant).lineLimit(1)
                 HStack(spacing: 4) {
@@ -196,7 +196,7 @@ struct TxnRow: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(Money.format(txn.amount))
                     .monospacedDigit()
-                    .foregroundStyle(txn.amount > 0 ? .green : .primary)
+                    .foregroundStyle(txn.amount > 0 ? Theme.accent : .primary)
                 if txn.pending { Text("Pending").font(.caption2).foregroundStyle(.orange) }
                 if txn.hidden { Text("Hidden").font(.caption2).foregroundStyle(.secondary) }
             }
@@ -224,7 +224,7 @@ struct TxnDetailView: View {
             Section {
                 HStack {
                     Text(Money.format(txn.amount)).font(.largeTitle.bold()).monospacedDigit()
-                        .foregroundStyle(txn.amount > 0 ? .green : .primary)
+                        .foregroundStyle(txn.amount > 0 ? Theme.accent : .primary)
                     Spacer()
                     if txn.pending { Text("Pending").foregroundStyle(.orange) }
                 }

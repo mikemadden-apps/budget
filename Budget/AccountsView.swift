@@ -1,4 +1,3 @@
-import Charts
 import CoreData
 import SwiftUI
 
@@ -129,17 +128,14 @@ struct AccountsView: View {
                 Text("Net worth").font(.subheadline).foregroundStyle(.secondary)
                 Text(Money.format(assets + debts, cents: false)).font(.largeTitle.bold()).monospacedDigit()
                 HStack {
-                    Text("Assets \(Money.format(assets, cents: false))").foregroundStyle(.green)
+                    Text("Assets \(Money.format(assets, cents: false))").foregroundStyle(Theme.accent)
                     Spacer()
                     Text("Debts \(Money.format(-debts, cents: false))").foregroundStyle(.red)
                 }
                 .font(.footnote)
                 if points.count > 1 {
-                    Chart(points) {
-                        LineMark(x: .value("Day", $0.day), y: .value("Net worth", $0.net))
-                    }
-                    .chartYScale(domain: .automatic(includesZero: false))
-                    .frame(height: 160)
+                    TrendChart(points: points.map { BalancePoint(day: $0.day, value: $0.net) }, name: "Net worth",
+                               height: 160)
                 } else {
                     Text("The chart fills in as balances are recorded each day.")
                         .font(.caption).foregroundStyle(.secondary)
