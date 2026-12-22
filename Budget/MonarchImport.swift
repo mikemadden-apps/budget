@@ -183,6 +183,7 @@ enum MonarchImporter {
             result.categoriesCreated = max(0, (h.categories ?? []).count - categoriesBefore)
             InvestmentAccounts.takeOffBudget(created)
             reconcile(household: h, ctx: ctx)
+            ReplacedCards.removeCopies(household: h, ctx: ctx)
             if ctx.hasChanges { try ctx.save() }
             return result
         }

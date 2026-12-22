@@ -283,4 +283,48 @@ do {
            "imported investment accounts come off budget, by name or by trades")
     expect(checking.includeInBudget && live.includeInBudget, "imported checking and linked accounts are left alone")
 }
+
+print("-- Replaced cards")
+do {
+    let container = NSPersistentContainer(name: "Rep", managedObjectModel: ManagedModel.shared)
+    let desc = NSPersistentStoreDescription()
+    desc.type = NSInMemoryStoreType
+    container.persistentStoreDescriptions = [desc]
+    container.loadPersistentStores { _, e in if let e { fatalError("\(e)") } }
+    let ctx = container.viewContext
+    let h = Household(context: ctx)
+    let food = BudgetCategory(context: ctx)
+    food.name = "Groceries"; food.household = h
+    func account(_ name: String, _ source: String, _ kind: AccountKind) -> Account {
+        let a = Account(context: ctx)
+        a.id = UUID(); a.name = name; a.source = source; a.kind = kind.rawValue; a.household = h
+        return a
+    }
+    @discardableResult
+    func txn(_ a: Account, _ day: Int, _ amount: Double) -> Txn {
+        let t = Txn(context: ctx)
+        t.id = UUID(); t.date = Date(timeIntervalSince1970: 1_770_000_000 + Double(day) * 86_400)
+        t.amount = amount; t.account = a; t.source = a.source; t.household = h
+        return t
+    }
+    let old = account("Old card", "monarch", .other), new = account("New card", "plaid", .credit)
+    let spouse = account("Other card", "monarch", .other)
+    let before = txn(old, 0, -11.11)                                  // before the new card's history starts
+    for d in 10..<50 { txn(old, d, -Double(d) - 0.25); txn(new, d + (d % 5 == 0 ? 1 : 0), -Double(d) - 0.25) }
+    let edited = txn(old, 30, -500), editedKeep = txn(new, 30, -500)
+    edited.category = food; edited.markAsYours(); edited.notes = "party"
+    txn(old, 31, -4.5); txn(old, 31, -4.5); txn(new, 31, -4.5)        // two coffees, one of them on the new card
+    let onlyOld = txn(old, 32, -77.77)
+    for d in 10..<50 { txn(spouse, d, d % 4 == 0 ? -Double(d) - 0.25 : -Double(d) - 0.6) }
+    for d in 50..<60 { txn(new, d, -9) }
+    try! ctx.save()
+    let n = ReplacedCards.removeCopies(household: h, ctx: ctx)
+    try! ctx.save()
+    expect(n == 42, "removed the copies (got \(n))")
+    expect(new.transactions?.count == 52, "the new card keeps everything")
+    expect(old.transactions?.count == 3 && before.account == old && onlyOld.account == old, "purchases only on the old card stay")
+    expect(editedKeep.category == food && editedKeep.isYours && editedKeep.notes == "party", "your category and note carry over")
+    expect(spouse.transactions?.count == 40, "a different card with some equal amounts is left alone")
+    expect(ReplacedCards.removeCopies(household: h, ctx: ctx) == 0, "running again removes nothing")
+}
 exit(failures == 0 ? 0 : 1)
