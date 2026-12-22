@@ -34,7 +34,9 @@ enum ReplacedCards {
         var removed = 0
         for old in sides where old.account.source == "monarch" {
             for new in sides where new.account != old.account && new.last > old.last {
-                let from = max(old.first, new.first), to = min(old.last, new.last)
+                // The two cards can date a purchase a few days apart, so look
+                // slightly past where the histories overlap.
+                let from = max(old.first, new.first) - slack, to = min(old.last, new.last)
                 let mine = old.txns.filter { !$0.isDeleted && $0.date! >= from && $0.date! <= to }
                 guard mine.count >= minMatches else { continue }
                 var theirs = Dictionary(grouping: new.txns.filter {
