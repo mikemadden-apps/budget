@@ -440,6 +440,8 @@ enum AICategorizer {
                     if let t = try? ctx.existingObject(with: id) as? Txn, !t.categoryLocked { categorizer.categorize(t) }
                 }
             }
+            // The answers above may have refiled payments already matched to a card.
+            Categorizer.fileCardPayments(household: hh, ctx: ctx)
             SyncEngine.save(ctx)
         }
     }

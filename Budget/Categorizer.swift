@@ -269,6 +269,12 @@ struct Categorizer {
         return true
     }
 
+    /// Files card payments as transfers, except where a rule sets the category.
+    static func fileCardPayments(household h: Household, ctx: NSManagedObjectContext) {
+        let rules = (h.rules ?? []).filter { $0.category != nil }
+        CardPayments.file(household: h, ctx: ctx) { t in rules.contains { ruleMatches($0, t) } }
+    }
+
     /// Applies rules; returns true if a rule set the category.
     @discardableResult
     func applyRules(to t: Txn) -> Bool {
