@@ -239,16 +239,37 @@ struct OverviewView: View {
             .mapValues { $0.reduce(0.0) { $0 - $1.amount } }
     }
 
-    @ViewBuilder private var topCategoriesCard: some View {
+    private struct CategorySpend: Identifiable {
+        let category: BudgetCategory
+        let spent: Double
+        var id: NSManagedObjectID { category.objectID }
+        var ratio: Double { spent / category.monthlyBudget }
+    }
+
+    private var categorySpending: [CategorySpend] {
         let spent = spentByCategory
-        let rows = categories
-            .map { ($0, spent[$0.objectID] ?? 0) }
-            .filter { $0.1 >= 0.5 }
-            .sorted { $0.1 > $1.1 }
-            .prefix(6)
-        if let largest = rows.first?.1 {
+        return categories.map { CategorySpend(category: $0, spent: spent[$0.objectID] ?? 0) }
+    }
+
+    private var topCategories: [CategorySpend] {
+        let used = categorySpending.filter { $0.spent >= 0.5 }
+        return Array(used.sorted { $0.spent > $1.spent }.prefix(6))
+    }
+
+    private var nearBudget: [CategorySpend] {
+        let monthly = categorySpending.filter { row in
+            let c = row.category
+            return !c.isIncome && !c.isTransfer && !c.isAnnual && c.monthlyBudget > 0
+        }
+        return monthly.filter { $0.ratio >= 0.85 }.sorted { $0.ratio > $1.ratio }
+    }
+
+    @ViewBuilder private var topCategoriesCard: some View {
+        let rows = topCategories
+        if let largest = rows.first?.spent {
             Card(title: "Where it went this month") {
-                ForEach(Array(rows), id: \.0.objectID) { c, amount in
+                ForEach(rows) { row in
+                    let c = row.category, amount = row.spent
                     NavigationLink {
                         TransactionsView(household: household, initialFilter: .category(c.objectID),
                                          month: Analytics.monthStart(Date()))
@@ -264,15 +285,11 @@ struct OverviewView: View {
     }
 
     @ViewBuilder private var budgetWatchCard: some View {
-        let spent = spentByCategory
-        let rows = categories
-            .filter { !$0.isIncome && !$0.isTransfer && !$0.isAnnual && $0.monthlyBudget > 0 }
-            .map { ($0, spent[$0.objectID] ?? 0) }
-            .filter { $0.1 / $0.0.monthlyBudget >= 0.85 }
-            .sorted { $0.1 / $0.0.monthlyBudget > $1.1 / $1.0.monthlyBudget }
+        let rows = nearBudget
         if !rows.isEmpty {
             Card(title: "Close to or over budget") {
-                ForEach(rows, id: \.0.objectID) { c, amount in
+                ForEach(rows) { row in
+                    let c = row.category, amount = row.spent
                     let left = c.monthlyBudget - amount
                     categoryRow(c, value: amount / c.monthlyBudget, tint: left < 0 ? .red : .orange) {
                         Text(left < 0 ? "\(Money.format(-left, cents: false)) over"
