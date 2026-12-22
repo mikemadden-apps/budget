@@ -47,6 +47,10 @@ jobs:
               sleep 7
               xcrun simctl io "$dev" screenshot "shots/${prefix}-${screen}.png"
             done
+            xcrun simctl terminate "$dev" com.example.budget 2>/dev/null || true
+            xcrun simctl launch "$dev" com.example.budget -seedDemo YES -selectedTab overview -showProblems YES
+            sleep 7
+            xcrun simctl io "$dev" screenshot "shots/${prefix}-connections.png"
             # The rest of the Overview page, and dark mode.
             for y in 0.35 0.7 1; do
               xcrun simctl terminate "$dev" com.example.budget 2>/dev/null || true

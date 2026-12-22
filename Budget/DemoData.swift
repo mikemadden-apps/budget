@@ -41,6 +41,15 @@ enum DemoData {
         for a in [vanguard, retirement, roth, college] { a.source = "simplefin" }
         mortgage.source = "simplefin"
 
+        let bridge = BankConnection(context: ctx)
+        bridge.id = UUID()
+        bridge.provider = "simplefin"
+        bridge.institution = "SimpleFIN"
+        bridge.status = "error"
+        bridge.lastError = ["State College Savings Plan", "State College Savings Plan", "Cenlar", "Kia Motors Finance"]
+            .map { "Connection to \($0) may need attention. Auth required" }.joined(separator: "\n")
+        bridge.household = h
+
         var seed: UInt64 = 42
         func rand() -> Double {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
