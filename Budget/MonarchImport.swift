@@ -106,6 +106,7 @@ enum MonarchImporter {
             var seen = Set(((try? ctx.fetch(existingReq)) ?? []).compactMap { $0["externalID"] as? String })
 
             var accountsByName: [String: Account] = [:]
+            var created: [Account] = []
             let allAccounts = Array(h.accounts ?? [])
             func account(for name: String) -> Account {
                 if let a = accountsByName[name] { return a }
@@ -130,6 +131,7 @@ enum MonarchImporter {
                 a.includeInNetWorth = false
                 a.household = h
                 accountsByName[name] = a
+                created.append(a)
                 result.accounts += 1
                 return a
             }
@@ -179,6 +181,7 @@ enum MonarchImporter {
                 if n % 1000 == 999 { try ctx.save() }
             }
             result.categoriesCreated = max(0, (h.categories ?? []).count - categoriesBefore)
+            InvestmentAccounts.takeOffBudget(created)
             reconcile(household: h, ctx: ctx)
             if ctx.hasChanges { try ctx.save() }
             return result

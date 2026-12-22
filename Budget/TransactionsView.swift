@@ -243,7 +243,7 @@ struct TxnDetailView: View {
                         categoryBeforeEdit = txn.category
                         if txn.isOneOffTransfer { txn.hidden = false }
                         txn.category = id.flatMap { try? ctx.existingObject(with: $0) as? BudgetCategory }
-                        txn.categoryLocked = true
+                        txn.markAsYours()
                         Persistence.shared.save()
                         if txn.category != categoryBeforeEdit, !(txn.merchant ?? "").isEmpty { askRule = true }
                     })) {
@@ -305,6 +305,7 @@ struct TxnDetailView: View {
         guard let h = txn.household else { return }
         txn.hidden = false
         txn.categoryLocked = false
+        if txn.plaidCategory == Txn.yoursMark { txn.plaidCategory = nil }
         txn.category = nil
         Categorizer(household: h, ctx: ctx).categorize(txn)
         Persistence.shared.save()

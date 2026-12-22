@@ -81,6 +81,18 @@ enum CardPayments {
 }
 
 extension Txn {
+    /// Monarch rows have no bank category, so that field marks the ones whose
+    /// category you've since picked here. (Avoids an iCloud schema change.)
+    static let yoursMark = "YOURS"
+
+    /// You picked this category in the app, as opposed to Monarch's import.
+    var isYours: Bool { categoryLocked && (source != "monarch" || plaidCategory == Self.yoursMark) }
+
+    func markAsYours() {
+        categoryLocked = true
+        if source == "monarch" { plaidCategory = Self.yoursMark }
+    }
+
     /// Marked with "This is a transfer": left out of everything, and not used
     /// to learn how to categorize others like it. (Stored as a hidden
     /// transfer, so the iCloud schema doesn't have to change.)
@@ -90,7 +102,7 @@ extension Txn {
         let transfers = (household?.categories ?? []).filter(\.isTransfer)
         if let c = transfers.first(where: { $0.name == "Transfer" }) ?? transfers.first {
             category = c
-            categoryLocked = true
+            markAsYours()
         }
         hidden = true
     }

@@ -83,6 +83,7 @@ struct Categorizer {
     /// Group for a category name Monarch uses that isn't in the defaults.
     static func guessGroup(for name: String) -> String {
         let n = name.lowercased()
+        if InvestmentAccounts.tradeCategories.contains(n) { return "Transfers" }
         let table: [(String, String)] = [
             ("income", "Income"), ("paycheck", "Income"), ("dividend", "Income"), ("interest", "Income"),
             ("transfer", "Transfers"), ("credit card payment", "Transfers"), ("balance adjust", "Transfers"),
@@ -188,6 +189,19 @@ struct Categorizer {
     /// Claude's answers for merchants (see AICategorizer), keyed by merchant + direction.
     private var aiCache: [String: String] = [:]
     private var rules: [Rule] = []
+    /// Merchants with a category you picked in the app.
+    private(set) var yours: Set<String> = []
+
+    /// A merchant and how you file it, to show the AI your habits. Your own
+    /// picks come first, then the most frequent.
+    struct Example {
+        let key: String
+        let merchant: String
+        let category: String
+        let count: Int
+        let yours: Bool
+    }
+    private(set) var examples: [Example] = []
 
     init(household: Household, ctx: NSManagedObjectContext) {
         self.household = household
@@ -201,16 +215,34 @@ struct Categorizer {
                                     household)
         req.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
         req.fetchLimit = 20000
+        // Your own picks decide a merchant if there are any; Monarch's only if not.
         var counts: [String: [NSManagedObjectID: (Int, BudgetCategory)]] = [:]
+        var names: [String: String] = [:]
         for t in (try? ctx.fetch(req)) ?? [] {
             guard let key = t.merchantKey, !key.isEmpty, let c = t.category else { continue }
+            if t.isYours, !yours.contains(key) {
+                yours.insert(key)
+                counts[key] = nil
+            } else if !t.isYours, yours.contains(key) { continue }
+            if names[key] == nil, t.amount < 0,
+               !AIPolicy.mayBePersonal([t.merchant, t.originalDescription].compactMap { $0 }, bankCategory: t.plaidCategory) {
+                names[key] = t.displayMerchant
+            }
             var m = counts[key, default: [:]]
             let prev = m[c.objectID]?.0 ?? 0
             m[c.objectID] = (prev + 1, c)
             counts[key] = m
         }
         for (key, m) in counts {
-            if let best = m.values.max(by: { $0.0 < $1.0 }) { learned[key] = best.1 }
+            guard let best = m.values.max(by: { $0.0 < $1.0 }) else { continue }
+            learned[key] = best.1
+            if let name = names[key], let c = best.1.name, !best.1.isTransfer, !best.1.isIncome, c != "Uncategorized" {
+                examples.append(Example(key: key, merchant: name, category: c, count: best.0, yours: yours.contains(key)))
+            }
+        }
+        examples.sort { a, b in
+            if a.yours != b.yours { return a.yours }
+            return a.count != b.count ? a.count > b.count : a.key < b.key
         }
         aiCache = AICategorizer.cache()
     }
@@ -306,7 +338,9 @@ struct Categorizer {
             t.category = c
             return
         }
-        if let key = AICategorizer.groupKey(t), let name = aiCache[key], let c = category(named: name) {
+        let texts = [t.merchant, t.originalDescription].compactMap { $0 }
+        if !AIPolicy.isMoneyMovement(texts, bankCategory: t.plaidCategory),
+           let key = AICategorizer.groupKey(t), let name = aiCache[key], let c = category(named: name) {
             t.category = c
             return
         }
@@ -317,6 +351,13 @@ struct Categorizer {
             return
         }
         if t.category == nil { t.category = category(named: "Uncategorized") }
+    }
+
+    /// True when a rule or a category you picked in the app settles this
+    /// merchant. Monarch's categories don't count.
+    func decidedByYou(_ t: Txn) -> Bool {
+        if rules.contains(where: { $0.category != nil && Self.ruleMatches($0, t) }) { return true }
+        return t.merchantKey.map(yours.contains) ?? false
     }
 
     /// True when a rule or your past choices already settle this merchant.

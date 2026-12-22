@@ -240,6 +240,12 @@ struct SuggestionsView: View {
     @State private var months = 0
     @State private var selected: Set<NSManagedObjectID> = []
     @State private var loaded = false
+    /// Budgeted categories with nothing spent in the months looked at.
+    @State private var unused: [BudgetCategory] = []
+
+    private var everything: Set<NSManagedObjectID> {
+        Set(items.map(\.category.objectID)).union(unused.map(\.objectID))
+    }
 
     var body: some View {
         NavigationStack {
@@ -253,12 +259,29 @@ struct SuggestionsView: View {
                     Section {
                         Text("From your last \(months) full month\(months == 1 ? "" : "s"): a typical month for steady categories, and a yearly total for lumpy ones. Typical monthly income: \(Money.format(income, cents: false)).")
                             .font(.footnote).foregroundStyle(.secondary)
+                        HStack {
+                            Button("Select all") { selected = everything }
+                            Spacer()
+                            Button("Select none") { selected = [] }
+                        }
+                        .buttonStyle(.borderless)
                     }
                     let total = items.filter { selected.contains($0.category.objectID) }.map(\.monthly).reduce(0, +)
                     Section("Selected total: \(Money.format(total, cents: false))/month") {
                         ForEach(items, id: \.category.objectID) { s in
                             Button { toggle(s.category.objectID) } label: { row(s) }
                                 .buttonStyle(.plain)
+                        }
+                    }
+                    if !unused.isEmpty {
+                        Section {
+                            ForEach(unused) { c in
+                                Button { toggle(c.objectID) } label: { unusedRow(c) }.buttonStyle(.plain)
+                            }
+                        } header: {
+                            Text("Budgeted, but nothing spent")
+                        } footer: {
+                            Text("Select one to set its budget to $0, for example after moving its transactions to Transfers.")
                         }
                     }
                 }
@@ -276,6 +299,10 @@ struct SuggestionsView: View {
                 items = r.items
                 income = r.income
                 months = r.months
+                let used = Set(r.items.map(\.category.objectID))
+                unused = (household.categories ?? [])
+                    .filter { !$0.isIncome && !$0.isTransfer && $0.monthlyBudget > 0 && !used.contains($0.objectID) }
+                    .sorted { $0.monthlyBudget > $1.monthlyBudget }
                 // Pre-select categories that don't have a budget yet.
                 selected = Set(r.items.filter { $0.category.monthlyBudget == 0 }.map(\.category.objectID))
                 loaded = true
@@ -304,6 +331,20 @@ struct SuggestionsView: View {
         .contentShape(Rectangle())
     }
 
+    private func unusedRow(_ c: BudgetCategory) -> some View {
+        HStack {
+            Image(systemName: selected.contains(c.objectID) ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(selected.contains(c.objectID) ? Color.accentColor : .secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(c.displayName)
+                Text("Now: \(Money.format(c.monthlyBudget, cents: false))/mo").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text("\(Money.format(0, cents: false))/mo").monospacedDigit()
+        }
+        .contentShape(Rectangle())
+    }
+
     private func toggle(_ id: NSManagedObjectID) {
         if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
     }
@@ -312,6 +353,10 @@ struct SuggestionsView: View {
         for s in items where selected.contains(s.category.objectID) {
             s.category.monthlyBudget = s.monthly
             s.category.budgetStyle = s.annual ? "annual" : "monthly"
+        }
+        for c in unused where selected.contains(c.objectID) {
+            c.monthlyBudget = 0
+            c.budgetStyle = "monthly"
         }
         // Planned income, from the typical month.
         if income > 0, let paychecks = (household.categories ?? []).first(where: { $0.name == "Paychecks" }),
